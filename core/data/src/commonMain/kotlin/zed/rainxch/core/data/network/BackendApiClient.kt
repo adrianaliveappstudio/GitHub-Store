@@ -34,9 +34,9 @@ import kotlinx.coroutines.sync.withLock
 import zed.rainxch.core.data.data_source.TokenStore
 import zed.rainxch.core.data.dto.AnnouncementsResponseDto
 import zed.rainxch.core.data.dto.BackendExploreResponse
+import zed.rainxch.core.data.dto.BackendFeedResponse
 import zed.rainxch.core.data.dto.BackendRepoResponse
 import zed.rainxch.core.data.dto.BackendSearchResponse
-import zed.rainxch.core.data.dto.EventRequest
 import zed.rainxch.core.data.dto.ExternalMatchRequest
 import zed.rainxch.core.data.dto.ExternalMatchResponse
 import zed.rainxch.core.data.dto.GithubReadmeResponseDto
@@ -45,15 +45,9 @@ import zed.rainxch.core.data.dto.MirrorListResponse
 import zed.rainxch.core.data.dto.ReleaseNetwork
 import zed.rainxch.core.data.dto.SigningFingerprintSeedResponse
 import zed.rainxch.core.data.dto.UserProfileNetwork
-import zed.rainxch.core.domain.model.ProxyConfig
+import zed.rainxch.core.domain.model.settings.ProxyConfig
 import kotlin.coroutines.cancellation.CancellationException
 
-/**
- * Client for GitHub Store's own backend (trending/popular/search).
- * Treated as *discovery* traffic — routes through the discovery-scope
- * proxy so users configuring a proxy for GitHub browsing also have
- * their backend discovery requests proxied consistently.
- */
 class BackendApiClient(
     proxyConfigFlow: StateFlow<ProxyConfig>,
     private val tokenStore: TokenStore,
@@ -146,6 +140,28 @@ class BackendApiClient(
             }
         }
 
+    suspend fun getFeed(
+        platform: String?,
+        page: Int = 1,
+        limit: Int = 20,
+    ): Result<BackendFeedResponse> =
+        safeCall {
+            val response = httpClient.get("feed") {
+                if (platform != null) parameter("platform", platform)
+                parameter("page", page)
+                parameter("limit", limit)
+                timeout {
+                    requestTimeoutMillis = 30_000
+                    socketTimeoutMillis = 30_000
+                }
+            }
+            when {
+                response.status.isSuccess() -> Result.success(response.body())
+                response.status == HttpStatusCode.TooManyRequests -> Result.failure(buildRateLimited(response))
+                else -> Result.failure(BackendException(response.status.value))
+            }
+        }
+
     suspend fun searchExplore(
         query: String,
         platform: String? = null,
@@ -224,7 +240,6 @@ class BackendApiClient(
                 parameter("page", page)
                 parameter("per_page", perPage)
                 if (token != null) header(X_GITHUB_TOKEN_HEADER, token)
-                // Cold path: backend goes to GitHub + paginates. 15s covers p99.
                 timeout {
                     requestTimeoutMillis = 15_000
                     socketTimeoutMillis = 15_000
@@ -271,29 +286,6 @@ class BackendApiClient(
                 parameter("per_page", perPage)
                 if (sort != null) parameter("sort", sort)
                 if (type != null) parameter("type", type)
-                if (token != null) header(X_GITHUB_TOKEN_HEADER, token)
-                timeout {
-                    requestTimeoutMillis = 15_000
-                    socketTimeoutMillis = 15_000
-                }
-            }
-            when {
-                response.status.isSuccess() -> Result.success(response.body())
-                response.status == HttpStatusCode.TooManyRequests -> Result.failure(buildRateLimited(response))
-                else -> Result.failure(BackendException(response.status.value))
-            }
-        }
-
-    suspend fun getUserStarred(
-        username: String,
-        page: Int = 1,
-        perPage: Int = 30,
-    ): Result<List<GithubRepoNetworkModel>> =
-        safeCall {
-            val token = currentUserGithubToken()
-            val response = httpClient.get("users/$username/starred") {
-                parameter("page", page)
-                parameter("per_page", perPage)
                 if (token != null) header(X_GITHUB_TOKEN_HEADER, token)
                 timeout {
                     requestTimeoutMillis = 15_000
@@ -378,22 +370,6 @@ class BackendApiClient(
                 response.status.isSuccess() -> Result.success(response.body())
                 response.status == HttpStatusCode.TooManyRequests -> Result.failure(buildRateLimited(response))
                 else -> Result.failure(BackendException(response.status.value))
-            }
-        }
-
-    suspend fun postEvents(events: List<EventRequest>): Result<Unit> =
-        safeCall {
-            val response = httpClient.post("events") {
-                contentType(ContentType.Application.Json)
-                setBody(events)
-            }
-            when {
-                response.status == HttpStatusCode.NoContent || response.status.isSuccess() ->
-                    Result.success(Unit)
-                response.status == HttpStatusCode.TooManyRequests ->
-                    Result.failure(RateLimitedException())
-                else ->
-                    Result.failure(BackendException(response.status.value))
             }
         }
 
@@ -485,26 +461,3 @@ class BackendApiClient(
         private const val DEFAULT_REFRESH_COOLDOWN_SECONDS = 30L
     }
 }
-
-class BackendException(
-    val statusCode: Int,
-    message: String = "HTTP $statusCode",
-) : Exception(message)
-
-class RateLimitedException(
-    val retryAfterSeconds: Long? = null,
-    val resetEpochSeconds: Long? = null,
-    val limit: Int? = null,
-) : Exception("Rate limited by backend (429)")
-
-class RefreshCooldownException(
-    val retryAfterSeconds: Long,
-) : Exception("Refresh cooldown ($retryAfterSeconds s)")
-
-class RefreshBudgetExhaustedException(
-    val retryAfterSeconds: Long,
-) : Exception("Refresh budget exhausted ($retryAfterSeconds s)")
-
-class RepoNotFoundException : Exception("Repository not found")
-
-class RepoArchivedException : Exception("Repository archived")

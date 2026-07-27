@@ -1,5 +1,8 @@
 package zed.rainxch.details.presentation.components
 
+import zed.rainxch.core.presentation.utils.formatFileSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,23 +23,9 @@ import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.AlertDialogDefaults
-import androidx.compose.material3.BasicAlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.contentColorFor
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,46 +33,52 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import org.jetbrains.compose.resources.stringResource
-import zed.rainxch.core.domain.model.GithubAsset
-import zed.rainxch.core.domain.model.GithubUser
-import zed.rainxch.core.domain.util.AssetVariant
+import zed.rainxch.core.domain.model.account.github.GithubAsset
+import zed.rainxch.core.domain.model.account.github.GithubUser
+import zed.rainxch.core.domain.model.repository.DiscoveryPlatform
+import zed.rainxch.core.domain.utils.AssetVariant
+import zed.rainxch.core.presentation.components.buttons.KomiButton
+import zed.rainxch.core.presentation.components.buttons.KomiButtonSize
+import zed.rainxch.core.presentation.components.buttons.KomiButtonVariant
+import zed.rainxch.core.presentation.components.buttons.KomiIconButton
+import zed.rainxch.core.presentation.components.dividers.KomiHorizontalDivider
+import zed.rainxch.core.presentation.components.icon.KomiIcon
+import zed.rainxch.core.presentation.components.inputs.KomiSwitch
+import zed.rainxch.core.presentation.components.overlays.KomiDialog
+import zed.rainxch.core.presentation.components.overlays.KomiSheet
+import zed.rainxch.core.presentation.components.overlays.KomiSheetPlacement
+import zed.rainxch.core.presentation.components.surfaces.KomiSurface
+import zed.rainxch.core.presentation.components.surfaces.KomiSurfaceElevation
+import zed.rainxch.core.presentation.components.text.KomiText
+import zed.rainxch.core.presentation.components.text.KomiTextRole
+import zed.rainxch.core.presentation.locals.LocalPersonality
 import zed.rainxch.details.presentation.DetailsAction
 import zed.rainxch.githubstore.core.presentation.res.*
 import zed.rainxch.githubstore.core.presentation.res.Res
 
-@OptIn(
-    ExperimentalMaterial3Api::class,
-    ExperimentalMaterial3ExpressiveApi::class,
-)
 @Composable
 fun ReleaseAssetsPicker(
     onAction: (DetailsAction) -> Unit,
-    assetsList: List<GithubAsset>,
+    assetsList: ImmutableList<GithubAsset>,
     modifier: Modifier = Modifier,
     selectedAsset: GithubAsset? = null,
     isPickerVisible: Boolean = false,
     pinnedVariant: String? = null,
     showAllPlatforms: Boolean = false,
-    crossPlatformAssets: List<GithubAsset> = emptyList(),
+    crossPlatformAssets: ImmutableList<GithubAsset> = persistentListOf(),
 ) {
-    // Decouple from `showAllPlatforms`: the toggle lives INSIDE the sheet,
-    // so disabling the open-card whenever the current branch is empty
-    // would lock the user out of flipping the setting back. Picker stays
-    // openable whenever either source has anything to show.
-    val isPickerEnabled by remember(assetsList, crossPlatformAssets) {
-        derivedStateOf {
-            assetsList.isNotEmpty() || crossPlatformAssets.isNotEmpty()
-        }
-    }
+    val colors = LocalPersonality.current.colors
+
+    val isPickerEnabled = assetsList.isNotEmpty() || crossPlatformAssets.isNotEmpty()
 
     ReleaseAssetsItemsPicker(
         showPicker = isPickerVisible,
@@ -104,53 +98,61 @@ fun ReleaseAssetsPicker(
         },
     )
 
+    val rowShape = RoundedCornerShape(LocalPersonality.current.shape.corner)
     Column(
         modifier = modifier.wrapContentHeight(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(
+        KomiText(
             text = stringResource(Res.string.assets_title),
-            style = MaterialTheme.typography.labelLargeEmphasized,
-            color = MaterialTheme.colorScheme.tertiary,
+            role = KomiTextRole.Label,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
+            color = colors.primary,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
-        OutlinedCard(
-            onClick = { onAction(DetailsAction.ToggleReleaseAssetsPicker) },
-            enabled = isPickerEnabled,
-            modifier = Modifier.fillMaxWidth(),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(rowShape)
+                .border(
+                    width = 1.dp,
+                    color = colors.outline,
+                    shape = rowShape,
+                )
+                .background(colors.surface)
+                .clickable(enabled = isPickerEnabled) {
+                    onAction(DetailsAction.ToggleReleaseAssetsPicker)
+                }
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .heightIn(min = 36.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .heightIn(min = 36.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = selectedAsset?.name ?: stringResource(Res.string.no_assets_selected),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    overflow = TextOverflow.Ellipsis,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    imageVector = Icons.Default.UnfoldMore,
-                    contentDescription = stringResource(Res.string.select_version),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            KomiText(
+                text = selectedAsset?.name ?: stringResource(Res.string.no_assets_selected),
+                role = KomiTextRole.Stamp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+                uppercase = false,
+            )
+            KomiIcon(
+                imageVector = Icons.Default.UnfoldMore,
+                contentDescription = stringResource(Res.string.select_version),
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ReleaseAssetsItemsPicker(
-    assetsList: List<GithubAsset>,
-    crossPlatformAssets: List<GithubAsset>,
+    assetsList: ImmutableList<GithubAsset>,
+    crossPlatformAssets: ImmutableList<GithubAsset>,
     showAllPlatforms: Boolean,
     selectedAsset: GithubAsset?,
     pinnedVariant: String?,
@@ -164,7 +166,7 @@ private fun ReleaseAssetsItemsPicker(
 ) {
     if (!showPicker) return
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val colors = LocalPersonality.current.colors
     var showInfoDialog by rememberSaveable { mutableStateOf(false) }
 
     ReleaseAssetsAboutDialog(
@@ -172,36 +174,28 @@ private fun ReleaseAssetsItemsPicker(
         onDismiss = { showInfoDialog = false },
     )
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        modifier = modifier,
-    ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding(),
-        ) {
+    val rowShape = RoundedCornerShape(LocalPersonality.current.shape.corner)
+    KomiSheet(onDismiss = onDismiss, placement = KomiSheetPlacement.Bottom, modifier = modifier) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = stringResource(Res.string.assets_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier =
-                        Modifier
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                            .weight(1f),
-                )
-                IconButton(onClick = { showInfoDialog = true }) {
-                    Icon(imageVector = Icons.Outlined.Info, contentDescription = stringResource(Res.string.icon_content_description_info))
+                Column(modifier = Modifier.weight(1f).padding(vertical = 6.dp)) {
+                    KomiText(
+                        text = stringResource(Res.string.assets_title),
+                        role = KomiTextRole.Title,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 20.sp,
+                        color = colors.onSurface,
+                        uppercase = false,
+                    )
                 }
+                KomiIconButton(
+                    icon = Icons.Outlined.Info,
+                    contentDescription = stringResource(Res.string.icon_content_description_info),
+                    onClick = { showInfoDialog = true },
+                    variant = KomiButtonVariant.Text,
+                )
             }
 
-            // "Pinned to: …  [Unpin]" hint, only when the user actually
-            // has a pin. Surfaces both the current pin and a one-tap
-            // unpin affordance — the only place in the app where a pin
-            // can be removed without picking a different one.
             if (!pinnedVariant.isNullOrBlank()) {
                 Row(
                     modifier =
@@ -210,63 +204,59 @@ private fun ReleaseAssetsItemsPicker(
                             .padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
+                    KomiText(
                         text = stringResource(Res.string.variant_picker_pinned, pinnedVariant),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        role = KomiTextRole.Body,
+                        fontSize = 13.sp,
+                        color = colors.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
-                    androidx.compose.material3.TextButton(onClick = onUnpin) {
-                        Text(stringResource(Res.string.variant_picker_unpin))
-                    }
+                    KomiButton(
+                        onClick = onUnpin,
+                        label = stringResource(Res.string.variant_picker_unpin),
+                        variant = KomiButtonVariant.Text,
+                        size = KomiButtonSize.Sm,
+                    )
                 }
             }
 
-            // Cross-platform toggle. Persisted globally — flipping here
-            // changes every Details screen's picker behaviour for this
-            // user. Off = current-OS assets only; On = grouped sections
-            // for Android / Windows / macOS / Linux.
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+                    .clip(rowShape)
+                    .border(
+                        width = 1.dp,
+                        color = colors.outline,
+                        shape = rowShape,
+                    )
+                    .background(colors.surface)
+                    .clickable(onClick = { onToggleShowAllPlatforms(!showAllPlatforms) })
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier =
-                        Modifier
-                            .clickable(onClick = { onToggleShowAllPlatforms(!showAllPlatforms) })
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Devices,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.size(12.dp))
-                    Text(
-                        text = stringResource(Res.string.show_all_platforms_label),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    androidx.compose.material3.Switch(
-                        checked = showAllPlatforms,
-                        onCheckedChange = onToggleShowAllPlatforms,
-                    )
-                }
+                KomiIcon(
+                    imageVector = Icons.Outlined.Devices,
+                    contentDescription = null,
+                    tint = colors.onSurface,
+                )
+                Spacer(Modifier.size(12.dp))
+                KomiText(
+                    text = stringResource(Res.string.show_all_platforms_label),
+                    role = KomiTextRole.Body,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                KomiSwitch(
+                    checked = showAllPlatforms,
+                    onCheckedChange = onToggleShowAllPlatforms,
+                )
             }
 
-            // Hoisted out of the LazyListScope below: `LazyColumn { … }`
-                // body is not a @Composable context, so `remember` calls have
-                // to live in the enclosing Column instead.
             val groups = remember(crossPlatformAssets) {
                 crossPlatformAssets
                     .groupBy {
-                        zed.rainxch.core.domain.util.assetPlatformOf(it.name)
+                        zed.rainxch.core.domain.utils.assetPlatformOf(it.name)
                     }
                     .filterKeys { it != null }
                     .mapKeys { it.key!! }
@@ -275,26 +265,19 @@ private fun ReleaseAssetsItemsPicker(
                 assetsList.map { it.id }.toSet()
             }
             LazyColumn(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Grouped path only when the toggle is on AND the release
-                // has platform-classifiable assets. If toggle is on but
-                // `assetPlatformOf` rejected every asset (e.g. release
-                // ships only .zip bundles / extensionless binaries), we
-                // fall through to the OFF-mode `assetsList` render so
-                // the user still sees the current-platform installables
-                // instead of an empty sheet.
+
                 if (showAllPlatforms && groups.isNotEmpty()) {
-                    // Order: current-platform section first (it's the
-                    // primary install target), then the others.
+
                     val sectionOrder =
                         listOf(
-                            zed.rainxch.core.domain.model.DiscoveryPlatform.Android to Res.string.platform_section_android,
-                            zed.rainxch.core.domain.model.DiscoveryPlatform.Windows to Res.string.platform_section_windows,
-                            zed.rainxch.core.domain.model.DiscoveryPlatform.Macos to Res.string.platform_section_macos,
-                            zed.rainxch.core.domain.model.DiscoveryPlatform.Linux to Res.string.platform_section_linux,
+                            DiscoveryPlatform.Android to Res.string.platform_section_android,
+                            DiscoveryPlatform.Windows to Res.string.platform_section_windows,
+                            DiscoveryPlatform.Macos to Res.string.platform_section_macos,
+                            DiscoveryPlatform.Linux to Res.string.platform_section_linux,
                         ).sortedByDescending { (platform, _) ->
                             groups[platform]?.any { it.id in installableIds } == true
                         }
@@ -324,8 +307,7 @@ private fun ReleaseAssetsItemsPicker(
                 } else if (assetsList.isNotEmpty()) {
                     items(items = assetsList, key = { it.id }) { asset ->
                         val variantTag = AssetVariant.extract(asset.name)
-                        val isPinned =
-                            !pinnedVariant.isNullOrBlank() &&
+                        val isPinned = !pinnedVariant.isNullOrBlank() &&
                                 variantTag?.equals(pinnedVariant, ignoreCase = true) == true
                         ReleaseAssetItem(
                             asset = asset,
@@ -337,10 +319,10 @@ private fun ReleaseAssetsItemsPicker(
                     }
                 } else {
                     item {
-                        Text(
+                        KomiText(
                             text = stringResource(Res.string.no_assets_in_list),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            role = KomiTextRole.Body,
+                            color = colors.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth().padding(16.dp),
                         )
@@ -351,39 +333,43 @@ private fun ReleaseAssetsItemsPicker(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReleaseAssetsAboutDialog(
     showDialog: Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     properties: DialogProperties = DialogProperties(),
-    containerColor: Color = AlertDialogDefaults.containerColor,
-    shape: Shape = AlertDialogDefaults.shape,
 ) {
     if (!showDialog) return
 
-    BasicAlertDialog(onDismissRequest = onDismiss, modifier = modifier, properties = properties) {
-        Surface(
-            color = containerColor,
-            contentColor = contentColorFor(containerColor),
-            shape = shape,
+    val colors = LocalPersonality.current.colors
+    val dialogShape = RoundedCornerShape(LocalPersonality.current.shape.corner)
+    KomiDialog(onDismissRequest = onDismiss, modifier = modifier, properties = properties) {
+        Column(
+            modifier = Modifier
+                .clip(dialogShape)
+                .background(colors.surface)
+                .border(
+                    width = 1.5.dp,
+                    color = colors.outline,
+                    shape = dialogShape,
+                )
+                .padding(24.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text(
-                    text = stringResource(Res.string.multiple_assets_info_dialog_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = AlertDialogDefaults.titleContentColor,
-                )
-                Text(
-                    text = stringResource(Res.string.multiple_assets_info_dialog_text),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AlertDialogDefaults.textContentColor,
-                )
-            }
+            KomiText(
+                text = stringResource(Res.string.multiple_assets_info_dialog_title),
+                role = KomiTextRole.Title,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 20.sp,
+                color = colors.onSurface,
+                uppercase = false,
+            )
+            Spacer(Modifier.size(12.dp))
+            KomiText(
+                text = stringResource(Res.string.multiple_assets_info_dialog_text),
+                role = KomiTextRole.Body,
+                color = colors.onSurfaceVariant,
+            )
         }
     }
 }
@@ -396,6 +382,8 @@ private fun ReleaseAssetItem(
     modifier: Modifier = Modifier,
     isPinned: Boolean = false,
 ) {
+    val colors = LocalPersonality.current.colors
+    val shape = LocalPersonality.current.shape
     Row(
         modifier =
             modifier
@@ -408,62 +396,57 @@ private fun ReleaseAssetItem(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
+                KomiText(
                     text = asset.name,
-                    style = MaterialTheme.typography.titleSmall,
+                    role = KomiTextRole.Stamp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                     overflow = TextOverflow.Ellipsis,
                     maxLines = 2,
                     color =
                         if (isSelected) {
-                            MaterialTheme.colorScheme.primary
+                            colors.primary
                         } else {
-                            MaterialTheme.colorScheme.onSurface
+                            colors.onSurface
                         },
                     modifier = Modifier.weight(1f, fill = false),
+                    uppercase = false,
                 )
                 if (isPinned) {
                     Spacer(Modifier.width(6.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(Res.string.variant_picker_pinned_badge),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+                    KomiText(
+                        text = stringResource(Res.string.variant_picker_pinned_badge),
+                        role = KomiTextRole.Label,
+                        fontSize = 11.sp,
+                        color = colors.onPrimaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(shape.cornerSmall))
+                            .background(colors.primaryContainer)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        uppercase = false,
+                    )
                 }
             }
-            Text(
+            KomiText(
                 text = formatFileSize(asset.size),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                role = KomiTextRole.Body,
+                fontSize = 13.sp,
+                color = colors.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         if (isSelected) {
             Spacer(Modifier.width(8.dp))
-            Icon(
+            KomiIcon(
                 imageVector = Icons.Default.CheckCircle,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = colors.primary,
                 modifier = Modifier.size(20.dp),
             )
         }
     }
 }
 
-private fun formatFileSize(bytes: Long): String =
-    when {
-        bytes >= 1_073_741_824 -> "%.1f GB".format(bytes / 1_073_741_824.0)
-        bytes >= 1_048_576 -> "%.1f MB".format(bytes / 1_048_576.0)
-        bytes >= 1_024 -> "%.1f KB".format(bytes / 1_024.0)
-        else -> "$bytes B"
-    }
 
 @Preview
 @Composable
@@ -483,7 +466,6 @@ private fun ReleaseAssetsPickerItemPreview() {
     )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun PlatformSectionCard(
     platformLabel: String,
@@ -494,69 +476,69 @@ private fun PlatformSectionCard(
     pinnedVariant: String?,
     onAssetClick: (GithubAsset) -> Unit,
 ) {
-    OutlinedCard(
-        colors =
-            CardDefaults.outlinedCardColors(
-                containerColor =
-                    if (isCurrentDevice) {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLowest
-                    },
-            ),
-        shape = RoundedCornerShape(20.dp),
+    val colors = LocalPersonality.current.colors
+    KomiSurface(
+        elevation = KomiSurfaceElevation.Flat,
+        paper = if (isCurrentDevice) {
+            zed.rainxch.core.presentation.components.surfaces.KomiSurfacePaper.Surface
+        } else {
+            zed.rainxch.core.presentation.components.surfaces.KomiSurfacePaper.Background
+        },
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = platformLabel,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            SectionChip(
-                label =
-                    if (isCurrentDevice) {
-                        stringResource(Res.string.section_chip_your_device)
-                    } else {
-                        stringResource(Res.string.section_chip_for_transfer)
-                    },
-                isPrimary = isCurrentDevice,
-            )
-        }
-
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.outlineVariant,
-            modifier = Modifier.padding(horizontal = 12.dp),
-        )
-
-        assets.forEachIndexed { index, asset ->
-            val isInstallableHere = asset.id in installableIds
-            val variantTag = AssetVariant.extract(asset.name)
-            val isPinned =
-                isInstallableHere &&
-                    !pinnedVariant.isNullOrBlank() &&
-                    variantTag?.equals(pinnedVariant, ignoreCase = true) == true
-            ReleaseAssetItem(
-                asset = asset,
-                isSelected = isInstallableHere && asset.id == selectedAsset?.id,
-                isPinned = isPinned,
-                onClick = { onAssetClick(asset) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (index < assets.lastIndex) {
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                    modifier = Modifier.padding(horizontal = 16.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KomiText(
+                    text = platformLabel,
+                    role = KomiTextRole.Title,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                    uppercase = false,
                 )
+                SectionChip(
+                    label =
+                        if (isCurrentDevice) {
+                            stringResource(Res.string.section_chip_your_device)
+                        } else {
+                            stringResource(Res.string.section_chip_for_transfer)
+                        },
+                    isPrimary = isCurrentDevice,
+                )
+            }
+
+            KomiHorizontalDivider(
+                color = colors.outlineVariant,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+
+            assets.forEachIndexed { index, asset ->
+                val isInstallableHere = asset.id in installableIds
+                val variantTag = AssetVariant.extract(asset.name)
+                val isPinned =
+                    isInstallableHere &&
+                            !pinnedVariant.isNullOrBlank() &&
+                            variantTag?.equals(pinnedVariant, ignoreCase = true) == true
+                ReleaseAssetItem(
+                    asset = asset,
+                    isSelected = isInstallableHere && asset.id == selectedAsset?.id,
+                    isPinned = isPinned,
+                    onClick = { onAssetClick(asset) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (index < assets.lastIndex) {
+                    KomiHorizontalDivider(
+                        color = colors.outlineVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
             }
         }
     }
@@ -567,28 +549,20 @@ private fun SectionChip(
     label: String,
     isPrimary: Boolean,
 ) {
-    val container =
-        if (isPrimary) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.tertiaryContainer
-        }
-    val content =
-        if (isPrimary) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onTertiaryContainer
-        }
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = container,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = content,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
-    }
+    val colors = LocalPersonality.current.colors
+    val shape = LocalPersonality.current.shape
+    val container = colors.primaryContainer
+    val content = colors.onPrimaryContainer
+    KomiText(
+        text = label,
+        role = KomiTextRole.Label,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = content,
+        modifier = Modifier
+            .clip(RoundedCornerShape(shape.cornerSmall))
+            .background(container)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        uppercase = false,
+    )
 }

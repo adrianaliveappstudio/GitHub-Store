@@ -3,7 +3,7 @@ package zed.rainxch.githubstore.app
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.os.Build
+import androidx.core.content.ContextCompat
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,15 +11,19 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.get
+import org.koin.android.ext.android.inject
 import org.koin.android.ext.koin.androidContext
 import zed.rainxch.core.data.local.db.dao.ExternalLinkDao
+import zed.rainxch.core.data.network.ProxyManager
 import zed.rainxch.core.data.services.DownloadNotificationObserver
 import zed.rainxch.core.data.services.PackageEventReceiver
 import zed.rainxch.core.data.services.UpdateScheduler
-import zed.rainxch.core.domain.model.InstallSource
-import zed.rainxch.core.domain.model.InstalledApp
+import zed.rainxch.core.domain.logging.KomiStoreLogger
+import zed.rainxch.core.domain.model.installation.InstallSource
+import zed.rainxch.core.domain.model.installation.InstalledApp
 import zed.rainxch.core.domain.repository.ExternalImportRepository
 import zed.rainxch.core.domain.repository.InstalledAppsRepository
+import zed.rainxch.core.domain.repository.ProxyRepository
 import zed.rainxch.core.domain.repository.TweaksRepository
 import zed.rainxch.core.domain.system.PackageMonitor
 import zed.rainxch.core.domain.system.SystemInstallSerializer
@@ -28,45 +32,56 @@ import zed.rainxch.githubstore.app.di.initKoin
 class GithubStoreApp : Application() {
     private var packageEventReceiver: PackageEventReceiver? = null
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val proxyRepository: ProxyRepository by inject()
+    private val logger: KomiStoreLogger by inject()
 
     override fun onCreate() {
         super.onCreate()
 
-        // Synchronous: Koin must be ready before the first composition can
-        // resolve any singleton; everything else can run on the app scope.
         initKoin {
             androidContext(this@GithubStoreApp)
         }
 
-        // Deferred to the app scope so they don't block the first frame.
-        // Each step gets its own launch + runCatching so a failure in one
-        // (NotificationManager hiccup, broadcast-registration race, etc.)
-        // doesn't abort the others — matches the pattern used by the
-        // other startup blocks below.
-        //  - notification channels are only consumed when a worker posts
-        //    a notification (minutes later at the earliest)
-        //  - dynamic PackageEventReceiver is the in-process fast path; the
-        //    manifest-registered receiver still catches broadcasts during
-        //    the millisecond gap until the dynamic registration lands
-        //  - the download notification observer has nothing to observe
-        //    until the user starts a download
         appScope.launch {
-            runCatching { createNotificationChannels() }
-                .onFailure { Logger.w(it) { "Notification-channel creation failed" } }
+            runCatching {
+                createNotificationChannels()
+            }.onFailure {
+                logger.warn("$it - Notification-channel creation failed")
+            }
         }
+
         appScope.launch {
-            runCatching { registerPackageEventReceiver() }
-                .onFailure { Logger.w(it) { "Dynamic PackageEventReceiver registration failed" } }
+            runCatching {
+                registerPackageEventReceiver()
+            }.onFailure {
+                logger.warn("$it - Dynamic PackageEventReceiver registration failed")
+            }
         }
+
         appScope.launch {
-            runCatching { startDownloadNotificationObserver() }
-                .onFailure { Logger.w(it) { "Download notification observer start failed" } }
+            runCatching {
+                startDownloadNotificationObserver()
+            }.onFailure {
+                logger.warn("$it - Download notification observer start failed")
+            }
         }
 
         scheduleBackgroundUpdateChecks()
         registerSelfAsInstalledApp()
         scheduleInitialExternalScan()
         scheduleSigningSeedSync()
+        bootstrapProxy()
+    }
+
+    private fun bootstrapProxy() {
+        runCatching {
+            ProxyManager.bootstrap(
+                repository = proxyRepository,
+                appScope = appScope,
+            )
+        }.onFailure {
+            logger.warn("$it - Proxy bootstrap failed")
+        }
     }
 
     private fun scheduleInitialExternalScan() {
@@ -74,7 +89,7 @@ class GithubStoreApp : Application() {
             runCatching {
                 get<ExternalImportRepository>().scheduleInitialScanIfNeeded()
             }.onFailure {
-                Logger.w(it) { "Initial external scan scheduling failed" }
+                logger.warn("$it - Initial external scan scheduling failed")
             }
         }
     }
@@ -84,7 +99,7 @@ class GithubStoreApp : Application() {
             runCatching {
                 get<ExternalImportRepository>().syncSigningFingerprintSeed()
             }.onFailure {
-                Logger.w(it) { "Signing seed sync failed" }
+                logger.warn("$it - Signing seed sync failed")
             }
         }
     }
@@ -141,11 +156,12 @@ class GithubStoreApp : Application() {
             )
         val filter = PackageEventReceiver.createIntentFilter()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(receiver, filter)
-        }
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
 
         packageEventReceiver = receiver
     }
@@ -179,20 +195,9 @@ class GithubStoreApp : Application() {
                 val existing = repo.getAppByPackage(selfPackageName)
 
                 if (existing != null) {
-                    // After a self-update the old process is killed before
-                    // ACTION_PACKAGE_REPLACED can be delivered to our own
-                    // receiver, so isPendingInstall stays true. Resolve it
-                    // here at the earliest startup opportunity.
                     if (existing.isPendingInstall) {
                         resolveSelfPendingInstall(existing, repo)
                     } else {
-                        // Backfill for #515: pre-fix releases left rows
-                        // with `installedVersion` (tag) pinned to the
-                        // pre-update tag even though the system already
-                        // holds the new APK. Detect the drift on cold
-                        // start and normalize so checkForUpdates stops
-                        // re-flagging the row as updatable on every
-                        // periodic sweep.
                         normalizeSelfInstalledVersion(existing, repo)
                     }
                     return@launch
@@ -201,7 +206,7 @@ class GithubStoreApp : Application() {
                 val packageMonitor = get<PackageMonitor>()
                 val systemInfo = packageMonitor.getInstalledPackageInfo(selfPackageName)
                 if (systemInfo == null) {
-                    Logger.w { "GithubStoreApp: Skip self-registration, package info missing for $selfPackageName" }
+                    logger.warn("GithubStoreApp: Skip self-registration, package info missing for $selfPackageName")
                     return@launch
                 }
 
@@ -226,7 +231,7 @@ class GithubStoreApp : Application() {
                         latestAssetName = null,
                         latestAssetUrl = null,
                         latestAssetSize = null,
-                        appName = "GitHub Store",
+                        appName = "Komi Store",
                         installSource = InstallSource.THIS_APP,
                         installedAt = now,
                         lastCheckedAt = 0L,
@@ -243,34 +248,13 @@ class GithubStoreApp : Application() {
                     )
 
                 repo.saveInstalledApp(selfApp)
-                Logger.i("GitHub Store App: App added")
+                Logger.i("Komi Store App: App added")
             } catch (e: Exception) {
-                Logger.e(e) { "GitHub Store App: Failed to register self as installed app" }
+                Logger.e(e) { "Komi Store App: Failed to register self as installed app" }
             }
         }
     }
 
-    /**
-     * Resolves a stale `isPendingInstall` flag for the app's own
-     * database row. Called on every cold start when the row exists
-     * and still has the flag set — the typical scenario after a
-     * successful self-update where the broadcast path missed.
-     */
-
-    /**
-     * Self-heal stale `installedVersion` tags on the self-row carried
-     * over from before #515 was fixed. Only fires when:
-     *   - The row exists and is not pending an install.
-     *   - The system's package versionCode matches the row's
-     *     `installedVersionCode` (so the user's *system* says the
-     *     install is finished).
-     *   - The row's tag (`installedVersion`) doesn't match
-     *     `latestVersion` (which the pre-install update worker wrote
-     *     to the intended new tag).
-     * Sets `installedVersion = latestVersion` and clears
-     * `isUpdateAvailable`. Cheap, idempotent, side-effect-free
-     * otherwise.
-     */
     private suspend fun normalizeSelfInstalledVersion(
         existing: InstalledApp,
         repo: InstalledAppsRepository,
@@ -302,11 +286,7 @@ class GithubStoreApp : Application() {
             val systemInfo = packageMonitor.getInstalledPackageInfo(packageName)
             if (systemInfo != null) {
                 val latestVersionCode = existing.latestVersionCode ?: 0L
-                // Also pin `installedVersion` (the tag string) to the
-                // intended new release. Otherwise `checkForUpdates`
-                // compares the freshly-fetched matched-release tag to
-                // the *previous* tag still in the row and re-flags
-                // isUpdateAvailable on every periodic sweep (#515).
+
                 val resolvedTag = existing.latestVersion ?: systemInfo.versionName
                 repo.updateApp(
                     existing.copy(
@@ -334,11 +314,11 @@ class GithubStoreApp : Application() {
         private const val SELF_SHA256_FINGERPRINT =
             @Suppress("ktlint:standard:max-line-length")
             "B7:F2:8E:19:8E:48:C1:93:B0:38:C6:5D:92:DD:F7:BC:07:7B:0D:B5:9E:BC:9B:25:0A:6D:AC:48:C1:18:03:CA"
-        private const val SELF_REPO_OWNER = "OpenHub-Store"
-        private const val SELF_REPO_NAME = "GitHub-Store"
+        private const val SELF_REPO_OWNER = "kurikomi-labs"
+        private const val SELF_REPO_NAME = "komi-store"
         private const val SELF_AVATAR_URL =
             @Suppress("ktlint:standard:max-line-length")
-            "https://raw.githubusercontent.com/OpenHub-Store/GitHub-Store/refs/heads/main/media-resources/app_icon.png"
+            "https://raw.githubusercontent.com/kurikomi-labs/komi-store/refs/heads/main/media-resources/app_icon.png"
         const val UPDATES_CHANNEL_ID = "app_updates"
         const val UPDATE_SERVICE_CHANNEL_ID = "update_service"
         const val DOWNLOADS_CHANNEL_ID = "app_downloads"

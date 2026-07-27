@@ -1,17 +1,17 @@
 package zed.rainxch.apps.data.repository
 
+import kotlinx.coroutines.CancellationException
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.http.HttpHeaders
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import zed.rainxch.apps.domain.model.GithubRepoInfo
 import zed.rainxch.apps.domain.model.ImportFormat
@@ -19,8 +19,7 @@ import zed.rainxch.apps.domain.model.ImportResult
 import zed.rainxch.apps.domain.repository.AppsRepository
 import zed.rainxch.core.data.mappers.toExportedAppOrSkip
 import zed.rainxch.core.data.mappers.toObtainiumApp
-import zed.rainxch.core.domain.model.ObtainiumApp
-import zed.rainxch.core.domain.model.ObtainiumExport
+import zed.rainxch.core.domain.model.transfer.ObtainiumExport
 import zed.rainxch.core.data.dto.GithubRepoNetworkModel
 import zed.rainxch.core.data.dto.ReleaseNetwork
 import zed.rainxch.core.data.mappers.toDomain
@@ -28,29 +27,32 @@ import zed.rainxch.core.data.network.BackendApiClient
 import zed.rainxch.core.data.network.GitHubClientProvider
 import zed.rainxch.core.data.network.executeRequest
 import zed.rainxch.core.data.network.shouldFallbackToGithubOrRethrow
-import zed.rainxch.core.domain.logging.GitHubStoreLogger
-import zed.rainxch.core.domain.model.DeviceApp
-import zed.rainxch.core.domain.model.ExportedApp
-import zed.rainxch.core.domain.model.ExportedAppList
-import zed.rainxch.core.domain.model.GithubRelease
-import zed.rainxch.core.domain.model.InstallSource
-import zed.rainxch.core.domain.model.InstalledApp
-import zed.rainxch.core.domain.model.RateLimitException
+import zed.rainxch.core.domain.logging.KomiStoreLogger
+import zed.rainxch.core.domain.model.installation.DeviceApp
+import zed.rainxch.core.domain.utils.VersionMath
+import zed.rainxch.core.domain.model.transfer.ExportedApp
+import zed.rainxch.core.domain.model.transfer.ExportedAppList
+import zed.rainxch.core.domain.model.account.github.GithubRelease
+import zed.rainxch.core.domain.model.installation.InstallSource
+import zed.rainxch.core.domain.model.account.github.isEffectivelyPreRelease
+import zed.rainxch.core.domain.model.installation.InstalledApp
+import zed.rainxch.core.domain.model.error.RateLimitException
 import zed.rainxch.core.domain.repository.InstalledAppsRepository
 import zed.rainxch.core.domain.repository.TweaksRepository
 import zed.rainxch.core.domain.system.PackageMonitor
-import zed.rainxch.core.domain.util.AssetVariant
-import zed.rainxch.core.domain.utils.AppLauncher
+import zed.rainxch.core.domain.utils.AssetVariant
+import zed.rainxch.core.domain.helpers.AppLauncher
 import kotlin.time.Clock
 
 class AppsRepositoryImpl(
     private val appLauncher: AppLauncher,
     private val appsRepository: InstalledAppsRepository,
-    private val logger: GitHubStoreLogger,
+    private val logger: KomiStoreLogger,
     private val clientProvider: GitHubClientProvider,
     private val backendApiClient: BackendApiClient,
     private val packageMonitor: PackageMonitor,
     private val tweaksRepository: TweaksRepository,
+    private val forgejoClientRegistry: zed.rainxch.core.data.network.ForgejoClientRegistry,
 ) : AppsRepository {
     private val httpClient: HttpClient get() = clientProvider.client
     private val json = Json { ignoreUnknownKeys = true }
@@ -79,7 +81,11 @@ class AppsRepositoryImpl(
         owner: String,
         repo: String,
         includePreReleases: Boolean,
+        sourceHost: String?,
     ): GithubRelease? {
+        if (sourceHost != null) {
+            return fetchForgejoLatestRelease(sourceHost, owner, repo, includePreReleases)
+        }
         val backendResult = backendApiClient.getReleases(owner, repo, perPage = 10)
         backendResult.fold(
             onSuccess = { releases ->
@@ -113,6 +119,8 @@ class AppsRepositoryImpl(
                 ?.toDomain()
         } catch (e: RateLimitException) {
             throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             logger.error("Failed to fetch latest release for $owner/$repo: ${e.message}")
             null
@@ -131,7 +139,11 @@ class AppsRepositoryImpl(
     override suspend fun fetchRepoInfo(
         owner: String,
         repo: String,
+        sourceHost: String?,
     ): GithubRepoInfo? {
+        if (sourceHost != null) {
+            return fetchForgejoRepoInfo(sourceHost, owner, repo)
+        }
         val backendResult = backendApiClient.getRepo(owner, repo)
         backendResult.fold(
             onSuccess = { backendRepo ->
@@ -182,6 +194,8 @@ class AppsRepositoryImpl(
             )
         } catch (e: RateLimitException) {
             throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             logger.error("Failed to fetch repo info for $owner/$repo: ${e.message}")
             null
@@ -224,6 +238,8 @@ class AppsRepositoryImpl(
                 .filter { includePreReleases || it.prerelease != true }
                 .maxByOrNull { it.publishedAt ?: it.createdAt ?: "" }
                 ?.tagName
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -240,24 +256,18 @@ class AppsRepositoryImpl(
         preferredAssetTokens: String?,
         assetGlobPattern: String?,
         pickedAssetIndex: Int?,
+        sourceHost: String?,
     ) {
         val now = Clock.System.now().toEpochMilliseconds()
         val globalPreRelease = tweaksRepository.getIncludePreReleases().first()
         val normalizedFilter = assetFilterRegex?.trim()?.takeIf { it.isNotEmpty() }
-        // Pre-derived fingerprint (from import) wins over re-deriving
-        // from the picked filename. Falls through to deriving fresh
-        // from the picked asset when there's nothing pre-computed.
+
         val derivedVariant =
             preferredAssetVariant?.trim()?.takeIf { it.isNotEmpty() }
                 ?: pickedAssetName?.let {
                     AssetVariant.deriveFromPickedAsset(it, pickedAssetSiblingCount)
                 }
 
-        // Multi-layer fingerprint: when coming from import, we already
-        // have these stored from the prior install. When coming from
-        // the link sheet picker, derive them fresh from the picked
-        // asset's filename so all three identity layers are populated
-        // atomically with the rest of the row.
         val freshFingerprint =
             if (preferredAssetTokens == null && assetGlobPattern == null && pickedAssetName != null) {
                 AssetVariant.fingerprintFromPickedAsset(pickedAssetName, pickedAssetSiblingCount)
@@ -269,6 +279,23 @@ class AppsRepositoryImpl(
         val resolvedGlob = assetGlobPattern ?: freshFingerprint?.glob
         val resolvedSiblingCount = pickedAssetSiblingCount.takeIf { it > 0 }
 
+        // Store the release tag (not the APK versionName) when the two can't be reconciled,
+        // so update checks compare tag-vs-tag instead of false-nagging (GH#729).
+        val reconcilable =
+            VersionMath.versionsReconcilable(deviceApp.versionName, repoInfo.latestReleaseTag)
+        val initialIsUpdateAvailable =
+            reconcilable &&
+                VersionMath.isVersionNewer(
+                    candidate = repoInfo.latestReleaseTag,
+                    current = deviceApp.versionName,
+                )
+        val initialInstalledVersion =
+            if (reconcilable) {
+                deviceApp.versionName ?: "unknown"
+            } else {
+                repoInfo.latestReleaseTag ?: deviceApp.versionName ?: "unknown"
+            }
+
         val installedApp =
             InstalledApp(
                 packageName = deviceApp.packageName,
@@ -279,7 +306,7 @@ class AppsRepositoryImpl(
                 repoDescription = repoInfo.description,
                 primaryLanguage = repoInfo.language,
                 repoUrl = repoInfo.htmlUrl,
-                installedVersion = deviceApp.versionName ?: "unknown",
+                installedVersion = initialInstalledVersion,
                 installedAssetName = null,
                 installedAssetUrl = null,
                 latestVersion = repoInfo.latestReleaseTag,
@@ -291,7 +318,7 @@ class AppsRepositoryImpl(
                 installedAt = now,
                 lastCheckedAt = 0L,
                 lastUpdatedAt = now,
-                isUpdateAvailable = false,
+                isUpdateAvailable = initialIsUpdateAvailable,
                 updateCheckEnabled = true,
                 releaseNotes = null,
                 systemArchitecture = "",
@@ -309,6 +336,7 @@ class AppsRepositoryImpl(
                 assetGlobPattern = resolvedGlob,
                 pickedAssetIndex = pickedAssetIndex,
                 pickedAssetSiblingCount = resolvedSiblingCount,
+                sourceHost = sourceHost,
             )
 
         appsRepository.saveInstalledApp(installedApp)
@@ -466,9 +494,9 @@ class AppsRepositoryImpl(
             imported = imported.size,
             skipped = skipped.size,
             failed = failed.size,
-            importedItems = imported,
-            skippedItems = skipped,
-            failedItems = failed,
+            importedItems = imported.toImmutableList(),
+            skippedItems = skipped.toImmutableList(),
+            failedItems = failed.toImmutableList(),
             sourceFormat = ImportFormat.NATIVE,
         )
     }
@@ -538,12 +566,66 @@ class AppsRepositoryImpl(
             skipped = skipped.size,
             failed = failed.size,
             nonGitHubSkipped = nonGitHub.size,
-            importedItems = imported,
-            skippedItems = skipped,
-            nonGitHubItems = nonGitHub,
-            failedItems = failed,
+            importedItems = imported.toImmutableList(),
+            skippedItems = skipped.toImmutableList(),
+            nonGitHubItems = nonGitHub.toImmutableList(),
+            failedItems = failed.toImmutableList(),
             sourceFormat = ImportFormat.OBTAINIUM,
         )
+    }
+
+    private suspend fun fetchForgejoLatestRelease(
+        host: String,
+        owner: String,
+        repo: String,
+        includePreReleases: Boolean,
+    ): GithubRelease? {
+        val client = forgejoClientRegistry.clientFor(host)
+        return try {
+            val releases = client.getReleases(owner, repo, perPage = 10).getOrNull()
+                ?: return null
+            releases
+                .asSequence()
+                .filter { it.draft != true }
+                .map { it.toDomain() }
+                .filter {
+
+                    includePreReleases || !it.isEffectivelyPreRelease()
+                }
+                .maxByOrNull { it.publishedAt }
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.error("Forgejo latest-release fetch failed for $host/$owner/$repo: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun fetchForgejoRepoInfo(
+        host: String,
+        owner: String,
+        repo: String,
+    ): GithubRepoInfo? {
+        val client = forgejoClientRegistry.clientFor(host)
+        return try {
+            val repoModel = client.getRepository(owner, repo).getOrNull() ?: return null
+            val latestTag = client.getLatestRelease(owner, repo).getOrNull()?.tagName
+            GithubRepoInfo(
+                id = zed.rainxch.core.domain.utils.RepoIdCodec.encode(host, repoModel.id),
+                name = repoModel.name,
+                owner = repoModel.owner.login,
+                ownerAvatarUrl = repoModel.owner.avatarUrl,
+                description = repoModel.description,
+                language = repoModel.language,
+                htmlUrl = repoModel.htmlUrl,
+                latestReleaseTag = latestTag,
+            )
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.error("Forgejo repo fetch failed for $host/$owner/$repo: ${e.message}")
+            null
+        }
     }
 
     private companion object {

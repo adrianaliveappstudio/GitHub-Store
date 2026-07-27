@@ -28,10 +28,9 @@ data class ExternalImportState(
     val invisiblePackageCountEstimate: Int = 0,
     val showCompletionToast: Boolean = false,
     val errorMessage: String? = null,
-) {
-    val cardsRemaining: Int
-        get() = cards.size
+    val confettiPlayCount: Int = 0,
+    val trackedCount: Int = 0,
 
-    val isWizardComplete: Boolean
-        get() = phase == ImportPhase.Done || (phase == ImportPhase.AwaitingReview && cards.isEmpty())
-}
+    val scanStartedAtMs: Long? = null,
+    val isSkipAvailable: Boolean = false,
+)

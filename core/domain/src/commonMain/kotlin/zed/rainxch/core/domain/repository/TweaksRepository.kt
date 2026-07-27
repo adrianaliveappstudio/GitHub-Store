@@ -1,12 +1,16 @@
 package zed.rainxch.core.domain.repository
 
 import kotlinx.coroutines.flow.Flow
-import zed.rainxch.core.domain.model.AnnouncementCategory
-import zed.rainxch.core.domain.model.AppTheme
-import zed.rainxch.core.domain.model.DiscoveryPlatform
-import zed.rainxch.core.domain.model.FontTheme
-import zed.rainxch.core.domain.model.InstallerType
-import zed.rainxch.core.domain.model.TranslationProvider
+import zed.rainxch.core.domain.model.announcement.AnnouncementCategory
+import zed.rainxch.core.domain.model.appearance.AccentId
+import zed.rainxch.core.domain.model.appearance.AppPersonality
+import zed.rainxch.core.domain.model.appearance.AppTheme
+import zed.rainxch.core.domain.model.appearance.ContentWidth
+import zed.rainxch.core.domain.model.repository.DiscoveryPlatform
+import zed.rainxch.core.domain.model.appearance.FontTheme
+import zed.rainxch.core.domain.model.installation.InstallerType
+import zed.rainxch.core.domain.model.appearance.MangaPaperId
+import zed.rainxch.core.domain.model.settings.TranslationProvider
 
 interface TweaksRepository {
     fun getThemeColor(): Flow<AppTheme>
@@ -21,9 +25,21 @@ interface TweaksRepository {
 
     suspend fun setAmoledTheme(enabled: Boolean)
 
+    fun getMangaPaper(): Flow<MangaPaperId>
+
+    suspend fun setMangaPaper(paper: MangaPaperId)
+
     fun getFontTheme(): Flow<FontTheme>
 
     suspend fun setFontTheme(fontTheme: FontTheme)
+
+    fun getPersonality(): Flow<AppPersonality>
+
+    suspend fun setPersonality(personality: AppPersonality)
+
+    fun getAccentId(): Flow<AccentId>
+
+    suspend fun setAccentId(accentId: AccentId)
 
     fun getAutoDetectClipboardLinks(): Flow<Boolean>
 
@@ -33,9 +49,9 @@ interface TweaksRepository {
 
     suspend fun setInstallerType(type: InstallerType)
 
-    fun getInstallerAttribution(): Flow<zed.rainxch.core.domain.model.InstallerAttribution>
+    fun getInstallerAttribution(): Flow<zed.rainxch.core.domain.model.installation.InstallerAttribution>
 
-    suspend fun setInstallerAttribution(attribution: zed.rainxch.core.domain.model.InstallerAttribution)
+    suspend fun setInstallerAttribution(attribution: zed.rainxch.core.domain.model.installation.InstallerAttribution)
 
     fun getAutoUpdateEnabled(): Flow<Boolean>
 
@@ -65,9 +81,9 @@ interface TweaksRepository {
 
     suspend fun setScrollbarEnabled(enabled: Boolean)
 
-    fun getTelemetryEnabled(): Flow<Boolean>
+    fun getContentWidth(): Flow<ContentWidth>
 
-    suspend fun setTelemetryEnabled(enabled: Boolean)
+    suspend fun setContentWidth(width: ContentWidth)
 
     fun getTranslationProvider(): Flow<TranslationProvider>
 
@@ -81,16 +97,37 @@ interface TweaksRepository {
 
     suspend fun setYoudaoAppSecret(appSecret: String)
 
-    /**
-     * Selected UI language as a BCP 47 tag (e.g. `zh-CN`). Emits
-     * `null` when the user hasn't picked one — which means "follow
-     * whatever the JVM/Android locale is" at app start. `null` is
-     * distinct from `""`: the former is the unset state, the latter
-     * would be a malformed user choice we don't support.
-     */
+    fun getLibreTranslateBaseUrl(): Flow<String>
+
+    suspend fun setLibreTranslateBaseUrl(url: String)
+
+    fun getLibreTranslateApiKey(): Flow<String>
+
+    suspend fun setLibreTranslateApiKey(apiKey: String)
+
+    fun getDeeplAuthKey(): Flow<String>
+
+    suspend fun setDeeplAuthKey(authKey: String)
+
+    fun getMicrosoftTranslatorKey(): Flow<String>
+
+    suspend fun setMicrosoftTranslatorKey(key: String)
+
+    fun getMicrosoftTranslatorRegion(): Flow<String>
+
+    suspend fun setMicrosoftTranslatorRegion(region: String)
+
     fun getAppLanguage(): Flow<String?>
 
     suspend fun setAppLanguage(tag: String?)
+
+    fun getAutoTranslateEnabled(): Flow<Boolean>
+
+    suspend fun setAutoTranslateEnabled(enabled: Boolean)
+
+    fun getAutoTranslateTargetLang(): Flow<String?>
+
+    suspend fun setAutoTranslateTargetLang(tag: String?)
 
     fun getExternalImportEnabled(): Flow<Boolean>
 
@@ -104,50 +141,22 @@ interface TweaksRepository {
 
     suspend fun setExternalImportBannerDismissedAtCount(count: Int)
 
-    /**
-     * Permanent dismissal flag for the Keep Android Open campaign banner on
-     * Apps. False until user taps the close button; flips to true forever
-     * once dismissed.
-     */
     fun getKaoBannerDismissed(): Flow<Boolean>
 
     suspend fun setKaoBannerDismissed(dismissed: Boolean)
 
-    /**
-     * One-shot flag for the APK Inspect coachmark next to the install
-     * button on the details screen. `false` until the user has seen the
-     * coachmark at least once; flips permanently to `true` thereafter.
-     */
     fun getApkInspectCoachmarkShown(): Flow<Boolean>
 
     suspend fun setApkInspectCoachmarkShown(shown: Boolean)
 
-    /**
-     * One-shot flag for the release-channel coachmark on the Details
-     * screen. Survey signal — users don't realise the per-app channel
-     * chip toggles betas. `false` until shown at least once; permanent
-     * `true` after dismissal.
-     */
     fun getChannelChipCoachmarkShown(): Flow<Boolean>
 
     suspend fun setChannelChipCoachmarkShown(shown: Boolean)
 
-    /**
-     * When true, the release-assets picker on Details shows installers
-     * for every OS (grouped by platform section). When false (default),
-     * only assets installable on the current platform are listed.
-     */
     fun getShowAllPlatforms(): Flow<Boolean>
 
     suspend fun setShowAllPlatforms(enabled: Boolean)
 
-    /**
-     * One-shot watermark for the battery-optimization prompt on
-     * aggressive-OEM ROMs (Oppo / OnePlus / Realme / Xiaomi / vivo /
-     * Honor). `false` until the user has either granted the exemption
-     * or explicitly dismissed the prompt; flips to `true` afterwards
-     * and is never re-shown.
-     */
     fun getBatteryOptimizationPromptDismissed(): Flow<Boolean>
 
     suspend fun setBatteryOptimizationPromptDismissed(dismissed: Boolean)
@@ -171,4 +180,22 @@ interface TweaksRepository {
     fun getAnnouncementsLastFetchedAt(): Flow<Long>
 
     suspend fun setAnnouncementsLastFetchedAt(epochMillis: Long)
+
+    fun getAppsSortRule(): Flow<String?>
+
+    suspend fun setAppsSortRule(name: String)
+
+    fun getStarredSortRule(): Flow<String?>
+
+    suspend fun setStarredSortRule(name: String)
+
+    fun getFavouritesSortRule(): Flow<String?>
+
+    suspend fun setFavouritesSortRule(name: String)
+
+    fun getCustomForgeHosts(): Flow<Set<String>>
+
+    suspend fun addCustomForgeHost(host: String)
+
+    suspend fun removeCustomForgeHost(host: String)
 }

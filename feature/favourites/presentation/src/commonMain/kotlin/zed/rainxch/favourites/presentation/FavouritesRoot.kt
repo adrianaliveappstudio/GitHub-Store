@@ -1,5 +1,6 @@
 package zed.rainxch.favourites.presentation
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,46 +8,45 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularWavyProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
-import zed.rainxch.core.presentation.theme.GithubStoreTheme
+import zed.rainxch.core.presentation.components.bars.KomiTopBar
+import zed.rainxch.core.presentation.components.bars.KomiTopBarSize
+import zed.rainxch.core.presentation.components.buttons.KomiButtonVariant
+import zed.rainxch.core.presentation.components.buttons.KomiIconButton
+import zed.rainxch.core.presentation.components.icon.KomiIcon
+import zed.rainxch.core.presentation.components.inputs.KomiTextField
+import zed.rainxch.core.presentation.components.overlays.KomiDropdown
+import zed.rainxch.core.presentation.components.overlays.KomiMenuEntry
+import zed.rainxch.core.presentation.components.overlays.KomiMenuItem
+import zed.rainxch.core.presentation.components.progress.KomiCircularProgress
+import zed.rainxch.core.presentation.personality.utils.PersonalityPreview
 import zed.rainxch.core.presentation.components.ScrollbarContainer
+import zed.rainxch.core.presentation.components.scaffold.KomiScaffold
 import zed.rainxch.core.presentation.locals.LocalScrollbarEnabled
 import zed.rainxch.core.presentation.utils.arrowKeyScroll
 import zed.rainxch.favourites.presentation.components.FavouriteRepositoryItem
+import zed.rainxch.favourites.presentation.model.FavouritesSortRule
 import zed.rainxch.githubstore.core.presentation.res.*
 
 @Composable
@@ -54,6 +54,7 @@ fun FavouritesRoot(
     onNavigateBack: () -> Unit,
     onNavigateToDetails: (repoId: Long) -> Unit,
     onNavigateToDeveloperProfile: (username: String) -> Unit,
+    onNavigateToImportStars: () -> Unit,
     viewModel: FavouritesViewModel = koinViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -74,6 +75,10 @@ fun FavouritesRoot(
                     onNavigateToDeveloperProfile(action.username)
                 }
 
+                FavouritesAction.OnImportStarsClick -> {
+                    onNavigateToImportStars()
+                }
+
                 else -> {
                     viewModel.onAction(action)
                 }
@@ -82,17 +87,19 @@ fun FavouritesRoot(
     )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun FavouritesScreen(
     state: FavouritesState,
     onAction: (FavouritesAction) -> Unit,
 ) {
-    Scaffold(
+    KomiScaffold(
         topBar = {
-            FavouritesTopbar(onAction)
+            FavouritesTopbar(
+                sortRule = state.sortRule,
+                hasRepos = state.favouriteRepositories.isNotEmpty(),
+                onAction = onAction,
+            )
         },
-        containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
         Column(
             modifier =
@@ -107,26 +114,10 @@ fun FavouritesScreen(
                 )
             }
 
-            val filteredRepositories =
-                remember(state.favouriteRepositories, state.searchQuery) {
-                    val q = state.searchQuery.trim().lowercase()
-                    if (q.isBlank()) {
-                        state.favouriteRepositories
-                    } else {
-                        state.favouriteRepositories
-                            .filter { repo ->
-                                repo.repoName.lowercase().contains(q) ||
-                                    repo.repoOwner.lowercase().contains(q) ||
-                                    (repo.repoDescription?.lowercase()?.contains(q) == true) ||
-                                    (repo.primaryLanguage?.lowercase()?.contains(q) == true)
-                            }
-                            .toImmutableList()
-                    }
-                }
-
             Box(modifier = Modifier.fillMaxSize()) {
                 val gridState = rememberLazyStaggeredGridState()
                 val isScrollbarEnabled = LocalScrollbarEnabled.current
+
                 ScrollbarContainer(
                     gridState = gridState,
                     enabled = isScrollbarEnabled,
@@ -144,7 +135,7 @@ fun FavouritesScreen(
                         modifier = Modifier.fillMaxSize().arrowKeyScroll(gridState, autoFocus = true),
                     ) {
                         items(
-                            items = filteredRepositories,
+                            items = state.filteredRepositories,
                             key = { it.repoId },
                         ) { repo ->
                             FavouriteRepositoryItem(
@@ -165,7 +156,7 @@ fun FavouritesScreen(
                 }
 
                 if (state.isLoading) {
-                    CircularWavyProgressIndicator(
+                    KomiCircularProgress(
                         modifier = Modifier.align(Alignment.Center),
                     )
                 }
@@ -174,74 +165,98 @@ fun FavouritesScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun FavouritesTopbar(onAction: (FavouritesAction) -> Unit) {
-    TopAppBar(
-        title = {
-            Text(
-                text = stringResource(Res.string.favourites),
-                style = MaterialTheme.typography.titleMediumEmphasized,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+private fun FavouritesTopbar(
+    sortRule: FavouritesSortRule,
+    hasRepos: Boolean,
+    onAction: (FavouritesAction) -> Unit,
+) {
+    KomiTopBar(
+        title = stringResource(Res.string.favourites),
+        size = KomiTopBarSize.Compact,
+        leading = {
+            KomiIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = stringResource(Res.string.navigate_back),
+                onClick = { onAction(FavouritesAction.OnNavigateBackClick) },
+                variant = KomiButtonVariant.Tonal,
             )
         },
-        navigationIcon = {
-            IconButton(
-                shapes = IconButtonDefaults.shapes(),
-                onClick = {
-                    onAction(FavouritesAction.OnNavigateBackClick)
-                },
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(Res.string.navigate_back),
-                    modifier = Modifier.size(24.dp),
+        actions = {
+            KomiIconButton(
+                icon = Icons.Filled.PersonAdd,
+                contentDescription = stringResource(Res.string.import_stars_entry),
+                onClick = { onAction(FavouritesAction.OnImportStarsClick) },
+                variant = KomiButtonVariant.Tonal,
+            )
+            if (hasRepos) {
+                val sortContentDescription = stringResource(Res.string.sort_label)
+                val sortEntries: ImmutableList<KomiMenuEntry> =
+                    FavouritesSortRule.entries
+                        .map { rule ->
+                            KomiMenuItem(
+                                id = rule.name,
+                                label = stringResource(
+                                    when (rule) {
+                                        FavouritesSortRule.RecentlyAdded -> Res.string.sort_recently_added
+                                        FavouritesSortRule.NameAsc -> Res.string.sort_name
+                                    }
+                                ),
+                            )
+                        }
+                        .toImmutableList()
+                KomiDropdown(
+                    entries = sortEntries,
+                    onSelect = { item ->
+                        FavouritesSortRule.entries
+                            .firstOrNull { it.name == item.id }
+                            ?.let { onAction(FavouritesAction.OnSortRuleSelected(it)) }
+                    },
+                    value = sortRule.name,
+                    trigger = { onClick ->
+                        KomiIconButton(
+                            icon = Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = sortContentDescription,
+                            onClick = onClick,
+                            variant = KomiButtonVariant.Tonal,
+                        )
+                    },
                 )
             }
         },
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FavouritesSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
 ) {
-    TextField(
+    KomiTextField(
         value = query,
         onValueChange = onQueryChange,
         modifier =
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-        placeholder = { Text(stringResource(Res.string.search_repositories_hint)) },
-        leadingIcon = { Icon(imageVector = Icons.Filled.Search, contentDescription = null) },
-        trailingIcon = {
+        placeholder = stringResource(Res.string.search_repositories_hint),
+        leadingIcon = Icons.Filled.Search,
+        trailing = {
             if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = stringResource(Res.string.clear_search),
-                    )
-                }
+                KomiIcon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(Res.string.clear_search),
+                    modifier = Modifier.clickable { onQueryChange("") },
+                )
             }
         },
-        singleLine = true,
-        shape = RoundedCornerShape(16.dp),
-        colors =
-            TextFieldDefaults.colors(
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-            ),
     )
 }
 
 @Preview
 @Composable
 private fun Preview() {
-    GithubStoreTheme {
+    PersonalityPreview {
         FavouritesScreen(
             state = FavouritesState(),
             onAction = {},

@@ -1,6 +1,11 @@
 package zed.rainxch.details.presentation.components
 
+import zed.rainxch.core.presentation.utils.formatFileSize
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,15 +30,19 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import zed.rainxch.core.presentation.components.icon.KomiIcon
+import zed.rainxch.core.presentation.components.overlays.KomiSheet
+import zed.rainxch.core.presentation.components.overlays.KomiSheetPlacement
+import zed.rainxch.core.presentation.components.progress.KomiCircularProgress
+import zed.rainxch.core.presentation.components.surfaces.KomiSurface
+import zed.rainxch.core.presentation.components.surfaces.KomiSurfaceElevation
+import zed.rainxch.core.presentation.components.text.KomiText
+import zed.rainxch.core.presentation.components.text.KomiTextRole
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -48,10 +58,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.jetbrains.compose.resources.stringResource
-import zed.rainxch.core.domain.model.ApkInspection
-import zed.rainxch.core.domain.model.ApkPermission
-import zed.rainxch.core.domain.model.ProtectionLevel
+import androidx.compose.ui.draw.clip
+import zed.rainxch.core.domain.model.apk.ApkInspection
+import zed.rainxch.core.domain.model.apk.ApkPermission
+import zed.rainxch.core.domain.model.apk.ProtectionLevel
+import zed.rainxch.core.presentation.locals.LocalPersonality
+import zed.rainxch.core.presentation.locals.LocalStatusColors
 import zed.rainxch.githubstore.core.presentation.res.Res
 import zed.rainxch.githubstore.core.presentation.res.apk_inspect_compatibility
 import zed.rainxch.githubstore.core.presentation.res.apk_inspect_components
@@ -82,19 +96,15 @@ import zed.rainxch.githubstore.core.presentation.res.apk_inspect_target_sdk
 import zed.rainxch.githubstore.core.presentation.res.apk_inspect_title
 import zed.rainxch.githubstore.core.presentation.res.apk_inspect_version_code
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ApkInspectSheet(
     inspection: ApkInspection?,
     isLoading: Boolean,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+    KomiSheet(
+        onDismiss = onDismiss,
+        placement = KomiSheetPlacement.Bottom,
     ) {
         when {
             isLoading -> LoadingState()
@@ -112,22 +122,23 @@ private fun LoadingState() {
             .padding(48.dp),
         contentAlignment = Alignment.Center,
     ) {
-        CircularProgressIndicator()
+        KomiCircularProgress()
     }
 }
 
 @Composable
 private fun EmptyState() {
+    val colors = LocalPersonality.current.colors
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(32.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
+        KomiText(
             text = stringResource(Res.string.apk_inspect_empty),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            role = KomiTextRole.Body,
+            color = colors.onSurfaceVariant,
         )
     }
 }
@@ -135,8 +146,8 @@ private fun EmptyState() {
 @Composable
 private fun InspectionContent(inspection: ApkInspection) {
     LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item { Header(inspection) }
@@ -151,26 +162,30 @@ private fun InspectionContent(inspection: ApkInspection) {
 
 @Composable
 private fun Header(inspection: ApkInspection) {
+    val colors = LocalPersonality.current.colors
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
+        KomiText(
             text = stringResource(Res.string.apk_inspect_title),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
+            role = KomiTextRole.Label,
+            color = colors.primary,
             fontWeight = FontWeight.SemiBold,
         )
-        Text(
+        KomiText(
             text = inspection.appLabel,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
+            role = KomiTextRole.Title,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.copyableOnLongPress(inspection.appLabel),
+            uppercase = false,
         )
-        Text(
+        KomiText(
             text = inspection.packageName,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontFamily = FontFamily.Monospace,
+            role = KomiTextRole.Mono,
+            fontSize = 13.sp,
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.copyableOnLongPress(inspection.packageName),
         )
         val sourceLabel = when (inspection.source) {
             ApkInspection.Source.FILE -> stringResource(Res.string.apk_inspect_source_file)
@@ -182,19 +197,21 @@ private fun Header(inspection: ApkInspection) {
 
 @Composable
 private fun SourceChip(label: String) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        modifier = Modifier.padding(top = 4.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-        )
-    }
+    val colors = LocalPersonality.current.colors
+    val shape = LocalPersonality.current.shape
+    KomiText(
+        text = label,
+        role = KomiTextRole.Label,
+        fontSize = 11.sp,
+        color = colors.onSurfaceVariant,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier
+            .padding(top = 4.dp)
+            .clip(RoundedCornerShape(shape.cornerSmall))
+            .background(colors.surfaceContainerHigh)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        uppercase = false,
+    )
 }
 
 @Composable
@@ -283,27 +300,18 @@ private fun PermissionsSection(permissions: List<ApkPermission>) {
             "$baseTitle  ·  ${parts.joinToString("  ·  ")}"
         }
 
+    val colors = LocalPersonality.current.colors
     InspectSection(title = title, icon = Icons.Default.PrivacyTip) {
         if (permissions.isEmpty()) {
-            Text(
+            KomiText(
                 text = stringResource(Res.string.apk_inspect_permissions_empty),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                role = KomiTextRole.Body,
+                fontSize = 13.sp,
+                color = colors.onSurfaceVariant,
             )
             return@InspectSection
         }
 
-        // Per-group expand/collapse state lives in the sheet itself —
-        // not worth a VM round-trip. NORMAL / UNKNOWN buckets start
-        // collapsed because they're the long, low-signal lists; the
-        // spicy DANGEROUS / PRIVILEGED / SIGNATURE groups are open.
-        //
-        // Keyed on the permissions reference so opening the sheet for a
-        // different APK rebuilds the map with that APK's defaults
-        // (otherwise a previous app's "expanded NORMAL" choice would
-        // leak forward — fine right now because the sheet is
-        // recreated per visibility toggle, but cheap insurance against
-        // a future change that keeps the sheet alive across inspections).
         val expanded =
             remember(permissions) {
                 mutableStateMapOf<ProtectionLevel, Boolean>().apply {
@@ -372,37 +380,40 @@ private fun PermissionGroupHeader(
             }
         }
 
+    val colors = LocalPersonality.current.colors
+    val shape = LocalPersonality.current.shape
     Row(
         modifier = gestureModifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = label.uppercase(),
-            style = MaterialTheme.typography.labelMedium,
+        KomiText(
+            text = label,
+            role = KomiTextRole.Label,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            modifier = Modifier.weight(1f, fill = false),
+            uppercase = false,
+        )
+        KomiText(
+            text = count.toString(),
+            role = KomiTextRole.Label,
+            fontSize = 11.sp,
             color = color,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier
+                .clip(RoundedCornerShape(shape.cornerSmall))
+                .background(color.copy(alpha = 0.16f))
+                .padding(horizontal = 8.dp, vertical = 1.dp),
+            uppercase = false,
         )
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = color.copy(alpha = 0.16f),
-        ) {
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                color = color,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
-            )
-        }
         Spacer(modifier = Modifier.weight(1f))
         if (collapsible) {
-            Icon(
+            KomiIcon(
                 imageVector =
                     if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = colors.onSurfaceVariant,
             )
         }
     }
@@ -418,47 +429,49 @@ private fun PermissionRow(permission: ApkPermission) {
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val colors = LocalPersonality.current.colors
+        val shape = LocalPersonality.current.shape
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
+            KomiText(
                 text = permission.displayName,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                role = KomiTextRole.Body,
+                color = colors.onSurface,
                 fontWeight = FontWeight.SemiBold,
             )
             permission.description?.let { desc ->
-                Text(
+                KomiText(
                     text = desc,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    role = KomiTextRole.Body,
+                    fontSize = 13.sp,
+                    color = colors.onSurfaceVariant,
                 )
             }
-            // Demoted to a footnote — small, lower-opacity, monospace.
-            // The technical name is useful for search and bug reports
-            // but it shouldn't compete with the human-readable label.
-            Text(
+
+            KomiText(
                 text = permission.name,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                fontFamily = FontFamily.Monospace,
+                role = KomiTextRole.Mono,
+                fontSize = 11.sp,
+                color = colors.onSurfaceVariant.copy(alpha = 0.65f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.copyableOnLongPress(permission.name),
             )
         }
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = chipColor.copy(alpha = chipAlpha),
-        ) {
-            Text(
-                text = chipLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = chipColor,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-            )
-        }
+        KomiText(
+            text = chipLabel,
+            role = KomiTextRole.Label,
+            fontSize = 11.sp,
+            color = chipColor,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(shape.cornerSmall))
+                .background(chipColor.copy(alpha = chipAlpha))
+                .padding(horizontal = 10.dp, vertical = 2.dp),
+            uppercase = false,
+        )
     }
 }
 
@@ -513,7 +526,7 @@ private fun FileSection(inspection: ApkInspection) {
         inspection.fileSizeBytes?.let { size ->
             InspectRow(
                 label = stringResource(Res.string.apk_inspect_size),
-                value = formatBytes(size),
+                value = formatFileSize(size),
             )
         }
         inspection.filePath?.let { path ->
@@ -532,23 +545,44 @@ private fun InspectSection(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     content: @Composable () -> Unit,
 ) {
+    val personality = LocalPersonality.current
+    val colors = personality.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(personality.shape.cornerSmall))
+                    .background(colors.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                KomiIcon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            KomiText(
                 text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold,
+                role = KomiTextRole.Title,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                uppercase = false,
             )
         }
-        content()
+        KomiSurface(
+            modifier = Modifier.fillMaxWidth(),
+            elevation = KomiSurfaceElevation.Flat,
+            contentPadding = PaddingValues(16.dp),
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                content()
+            }
+        }
     }
 }
 
@@ -559,58 +593,68 @@ private fun InspectRow(label: String, value: String, monospace: Boolean = false)
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val colors = LocalPersonality.current.colors
         if (label.isNotEmpty()) {
-            Text(
+            KomiText(
                 text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                role = KomiTextRole.Body,
+                fontSize = 13.sp,
+                color = colors.onSurfaceVariant,
                 modifier = Modifier.width(120.dp),
             )
         }
-        Text(
+        val valueModifier = if (monospace) {
+            Modifier.weight(1f).copyableOnLongPress(value)
+        } else {
+            Modifier.weight(1f)
+        }
+        KomiText(
             text = value,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
-            modifier = Modifier.weight(1f),
+            role = if (monospace) KomiTextRole.Mono else KomiTextRole.Body,
+            fontSize = 13.sp,
+            color = colors.onSurface,
+            modifier = valueModifier,
         )
     }
 }
 
 @Composable
 private fun DangerNote(text: String) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
+    val colors = LocalPersonality.current.colors
+    val noteShape = RoundedCornerShape(LocalPersonality.current.shape.cornerSmall)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .clip(noteShape)
+            .background(colors.error)
+            .border(1.dp, colors.error.copy(alpha = 0.35f), noteShape)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Apartment,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+        KomiIcon(
+            imageVector = Icons.Default.Apartment,
+            contentDescription = null,
+            tint = colors.onError,
+            modifier = Modifier.size(16.dp),
+        )
+        KomiText(
+            text = text,
+            role = KomiTextRole.Label,
+            color = colors.onError,
+            fontWeight = FontWeight.SemiBold,
+            uppercase = false,
+        )
     }
 }
 
 @Composable
 private fun protectionStyle(level: ProtectionLevel): Pair<Color, String> {
-    val red = MaterialTheme.colorScheme.error
-    val amber = Color(0xFFB87100)
-    val deepAmber = Color(0xFF8E4900)
-    val neutral = MaterialTheme.colorScheme.onSurfaceVariant
-    val muted = MaterialTheme.colorScheme.outline
+    val colors = LocalPersonality.current.colors
+    val red = colors.error
+    val amber = LocalStatusColors.current.protectionSignature
+    val deepAmber = LocalStatusColors.current.protectionPrivileged
+    val neutral = colors.onSurfaceVariant
+    val muted = colors.outline
     return when (level) {
         ProtectionLevel.DANGEROUS -> red to stringResource(Res.string.apk_inspect_protection_dangerous)
         ProtectionLevel.PRIVILEGED -> deepAmber to stringResource(Res.string.apk_inspect_protection_privileged)
@@ -620,10 +664,18 @@ private fun protectionStyle(level: ProtectionLevel): Pair<Color, String> {
     }
 }
 
-private fun formatBytes(bytes: Long): String =
-    when {
-        bytes >= 1_073_741_824 -> "%.1f GB".format(bytes / 1_073_741_824.0)
-        bytes >= 1_048_576 -> "%.1f MB".format(bytes / 1_048_576.0)
-        bytes >= 1_024 -> "%.1f KB".format(bytes / 1_024.0)
-        else -> "$bytes B"
-    }
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.copyableOnLongPress(value: String): Modifier {
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    return this.combinedClickable(
+        onClick = {},
+        onLongClick = {
+            clipboard.setText(AnnotatedString(value))
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        },
+    )
+}
+

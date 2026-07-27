@@ -2,8 +2,11 @@ package zed.rainxch.tweaks.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -17,20 +20,19 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.getString
-import zed.rainxch.core.domain.getPlatform
-import zed.rainxch.core.domain.model.Platform
-import zed.rainxch.core.domain.model.ProxyConfig
-import zed.rainxch.core.domain.model.ProxyScope
-import zed.rainxch.core.domain.model.TranslationProvider
+import zed.rainxch.core.domain.isDesktop
+import zed.rainxch.core.domain.model.settings.ProxyConfig
+import zed.rainxch.core.domain.model.settings.ProxyScope
+import zed.rainxch.core.domain.model.settings.TranslationProvider
 import zed.rainxch.core.domain.network.ProxyTestOutcome
-import zed.rainxch.core.domain.logging.GitHubStoreLogger
+import zed.rainxch.core.domain.logging.KomiStoreLogger
 import zed.rainxch.core.domain.network.ProxyTester
-import zed.rainxch.core.domain.repository.DeviceIdentityRepository
+import zed.rainxch.core.domain.repository.CacheRepository
 import zed.rainxch.core.domain.repository.ProxyRepository
 import zed.rainxch.core.domain.repository.SeenReposRepository
-import zed.rainxch.core.domain.repository.TelemetryRepository
 import zed.rainxch.core.domain.repository.TweaksRepository
 import zed.rainxch.core.domain.system.AggressiveOemDetector
+import zed.rainxch.core.domain.system.AppVersionInfo
 import zed.rainxch.core.domain.system.InstallerStatusProvider
 import zed.rainxch.core.domain.system.UpdateScheduleManager
 import zed.rainxch.tweaks.presentation.model.ProxyScopeFormState
@@ -45,45 +47,42 @@ import zed.rainxch.githubstore.core.presentation.res.proxy_test_error_status
 import zed.rainxch.githubstore.core.presentation.res.proxy_test_error_timeout
 import zed.rainxch.githubstore.core.presentation.res.proxy_test_error_unknown
 import zed.rainxch.githubstore.core.presentation.res.proxy_test_error_unreachable
-import zed.rainxch.profile.domain.repository.ProfileRepository
+import zed.rainxch.githubstore.core.presentation.res.tweaks_clear_downloads_failed
+import zed.rainxch.githubstore.core.presentation.res.tweaks_custom_forge_invalid_hostname
+import zed.rainxch.githubstore.core.presentation.res.tweaks_custom_forge_remove_failed
+import zed.rainxch.githubstore.core.presentation.res.tweaks_custom_forge_save_failed
 import zed.rainxch.tweaks.presentation.model.ProxyType
+import zed.rainxch.tweaks.presentation.connection.parseProxyUrl
+import zed.rainxch.tweaks.presentation.utils.TweaksDeepLinkBus
+import kotlin.time.Duration.Companion.milliseconds
 
 class TweaksViewModel(
     private val tweaksRepository: TweaksRepository,
-    private val profileRepository: ProfileRepository,
+    private val appVersionInfo: AppVersionInfo,
     private val installerStatusProvider: InstallerStatusProvider,
     private val proxyRepository: ProxyRepository,
     private val proxyTester: ProxyTester,
     private val updateScheduleManager: UpdateScheduleManager,
     private val seenReposRepository: SeenReposRepository,
-    private val deviceIdentityRepository: DeviceIdentityRepository,
-    private val telemetryRepository: TelemetryRepository,
-    private val logger: GitHubStoreLogger,
+    private val logger: KomiStoreLogger,
     private val aggressiveOemDetector: AggressiveOemDetector,
+    private val cacheRepository: CacheRepository,
 ) : ViewModel() {
     private companion object {
         private const val BATTERY_OPT_PREF_READ_TIMEOUT_MS: Long = 1_000
 
-        // IPv4 dotted-quad, each octet 0..255.
         private val IPV4_PATTERN =
             Regex(
                 "^(25[0-5]|2[0-4]\\d|[01]?\\d?\\d)" +
-                    "(\\.(25[0-5]|2[0-4]\\d|[01]?\\d?\\d)){3}$",
+                        "(\\.(25[0-5]|2[0-4]\\d|[01]?\\d?\\d)){3}$",
             )
 
-        // IPv6 literal — character-level only (hex groups + colons,
-        // optional `::` shortcut). Permissive on canonical form because
-        // proxy clients normalize it; we only need to reject "looks
-        // wrong" inputs like `not a url`.
         private val IPV6_PATTERN = Regex("^[0-9A-Fa-f:]+$")
 
-        // RFC 1123 hostname: labels of 1..63 alphanumeric / hyphen,
-        // must start and end with alphanumeric, separated by dots.
-        // Total length capped at 253 by the caller.
         private val HOSTNAME_PATTERN =
             Regex(
-                "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)" +
-                    "(?:\\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$",
+                "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?" +
+                        "(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$",
             )
     }
 
@@ -91,56 +90,64 @@ class TweaksViewModel(
     private var cacheSizeJob: Job? = null
 
     private val _state = MutableStateFlow(TweaksState())
-    val state =
-        _state
-            .onStart {
-                if (!hasLoadedInitialData) {
-                    loadCurrentTheme()
-                    loadVersionName()
-                    loadProxyConfig()
-                    loadInstallerPreference()
-                    loadAutoUpdatePreference()
-                    loadUpdateCheckInterval()
-                    loadUpdateCheckEnabled()
-                    loadIncludePreReleases()
-                    loadHideSeenEnabled()
-                    loadScrollbarEnabled()
-                    loadTelemetryEnabled()
-                    loadTranslationSettings()
-                    loadAppLanguage()
+    val state = _state
+        .onStart {
+            if (!hasLoadedInitialData) {
+                loadCurrentTheme()
+                loadVersionName()
+                loadProxyConfig()
+                loadInstallerPreference()
+                loadAutoUpdatePreference()
+                loadUpdateCheckInterval()
+                loadUpdateCheckEnabled()
+                loadIncludePreReleases()
+                loadHideSeenEnabled()
+                loadScrollbarEnabled()
+                loadContentWidth()
+                loadTranslationSettings()
+                loadAppLanguage()
+                loadAutoTranslate()
 
-                    observeShizukuStatus()
-                    observeDhizukuStatus()
-                    observeRootStatus()
-                    observeInstallerAttribution()
+                observeShizukuStatus()
+                observeDhizukuStatus()
+                observeRootStatus()
+                observeInstallerAttribution()
+                observeMasterProxyConfig()
+                observeUseMasterFlags()
+                observeFeedbackDeepLink()
 
-                    hasLoadedInitialData = true
-                }
-                refreshCacheSize()
-                // Re-evaluate on every Tweaks (re-)entry: the user may
-                // have whitelisted the app from system Settings since
-                // the last evaluation, in which case the card should
-                // disappear without requiring an explicit dismiss.
-                evaluateBatteryOptimizationCard()
-            }.stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5_000L),
-                initialValue = TweaksState(),
-            )
+                hasLoadedInitialData = true
+            }
+            refreshCacheSize()
 
-    private val _events = Channel<TweaksEvent>()
+            evaluateBatteryOptimizationCard()
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = TweaksState(),
+        )
+
+    private val _events = Channel<TweaksEvent>(capacity = Channel.BUFFERED)
     val events = _events.receiveAsFlow()
+
+    private fun observeFeedbackDeepLink() {
+        viewModelScope.launch {
+            TweaksDeepLinkBus.openFeedbackRequests.collect {
+                _state.update { it.copy(isFeedbackSheetVisible = true) }
+                TweaksDeepLinkBus.consume()
+            }
+        }
+    }
 
     private fun refreshCacheSize() {
         if (cacheSizeJob?.isActive == true) return
-        cacheSizeJob =
-            viewModelScope.launch {
-                profileRepository.observeCacheSize().collect { sizeBytes ->
-                    _state.update {
-                        it.copy(cacheSize = formatCacheSize(sizeBytes))
-                    }
+        cacheSizeJob = viewModelScope.launch {
+            cacheRepository.observeCacheSize().collect { sizeBytes ->
+                _state.update {
+                    it.copy(cacheSize = formatCacheSize(sizeBytes))
                 }
             }
+        }
     }
 
     private fun formatCacheSize(bytes: Long): String {
@@ -160,13 +167,7 @@ class TweaksViewModel(
     }
 
     private fun loadVersionName() {
-        viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    versionName = profileRepository.getVersionName(),
-                )
-            }
-        }
+        _state.update { it.copy(versionName = appVersionInfo.versionName) }
     }
 
     private fun loadCurrentTheme() {
@@ -175,6 +176,24 @@ class TweaksViewModel(
                 _state.update {
                     it.copy(selectedThemeColor = theme)
                 }
+            }
+        }
+
+        viewModelScope.launch {
+            tweaksRepository.getPersonality().collect { personality ->
+                _state.update { it.copy(selectedPersonality = personality) }
+            }
+        }
+
+        viewModelScope.launch {
+            tweaksRepository.getAccentId().collect { accentId ->
+                _state.update { it.copy(selectedAccent = accentId) }
+            }
+        }
+
+        viewModelScope.launch {
+            tweaksRepository.getMangaPaper().collect { paper ->
+                _state.update { it.copy(mangaPaper = paper) }
             }
         }
 
@@ -209,20 +228,16 @@ class TweaksViewModel(
                 }
             }
         }
+
+        viewModelScope.launch {
+            tweaksRepository.getCustomForgeHosts().collect { hosts ->
+                _state.update { it.copy(customForgeHosts = hosts.toImmutableSet()) }
+            }
+        }
     }
 
     private fun loadProxyConfig() {
-        // Start one collector per scope. Each updates its slot in the
-        // [TweaksState.proxyForms] map — scopes are independent so the
-        // flows intentionally don't share state.
-        //
-        // If the user has an in-progress edit on a scope (isDraftDirty)
-        // we skip hydration for that scope until they commit (save) or
-        // reset (switch type via OnProxyTypeSelected for None/System).
-        // DataStore emits on *any* preference change — without this
-        // guard, toggling any unrelated setting while the user is mid-
-        // typing in the host field would snap the form back to persisted
-        // values.
+
         ProxyScope.entries.forEach { scope ->
             viewModelScope.launch {
                 proxyRepository.getProxyConfig(scope).collect { config ->
@@ -258,7 +273,7 @@ class TweaksViewModel(
                                     },
                             )
                         state.copy(
-                            proxyForms = state.proxyForms + (scope to populated),
+                            proxyForms = (state.proxyForms + (scope to populated)).toImmutableMap(),
                         )
                     }
                 }
@@ -266,8 +281,6 @@ class TweaksViewModel(
         }
     }
 
-    /** User-triggered form edit — marks the scope dirty so the
-     *  preferences flow won't clobber the edit on an unrelated emit. */
     private fun mutateForm(
         scope: ProxyScope,
         block: (ProxyScopeFormState) -> ProxyScopeFormState,
@@ -275,36 +288,28 @@ class TweaksViewModel(
         _state.update { state ->
             val updated = block(state.formFor(scope)).copy(isDraftDirty = true)
             state.copy(
-                proxyForms = state.proxyForms + (scope to updated),
+                proxyForms = (state.proxyForms + (scope to updated)).toImmutableMap(),
             )
         }
     }
 
-    /** Transient UI-state mutation (password visibility, test-in-
-     *  progress) — does *not* mark the scope dirty, so toggling the eye
-     *  icon or running a test doesn't block preference hydration. Only
-     *  use for flags that don't represent a real config change the user
-     *  expects to save. */
     private fun mutateFormUi(
         scope: ProxyScope,
         block: (ProxyScopeFormState) -> ProxyScopeFormState,
     ) {
         _state.update { state ->
             state.copy(
-                proxyForms = state.proxyForms + (scope to block(state.formFor(scope))),
+                proxyForms = (state.proxyForms + (scope to block(state.formFor(scope)))).toImmutableMap(),
             )
         }
     }
 
-    /** Clears the dirty flag — call after a successful save or an
-     *  explicit reset so the next preferences emission can re-hydrate
-     *  the form. */
     private fun clearDirty(scope: ProxyScope) {
         _state.update { state ->
             val form = state.formFor(scope)
             if (!form.isDraftDirty) return@update state
             state.copy(
-                proxyForms = state.proxyForms + (scope to form.copy(isDraftDirty = false)),
+                proxyForms = (state.proxyForms + (scope to form.copy(isDraftDirty = false))).toImmutableMap(),
             )
         }
     }
@@ -350,7 +355,7 @@ class TweaksViewModel(
     }
 
     private fun persistInstallerAttribution(
-        attribution: zed.rainxch.core.domain.model.InstallerAttribution,
+        attribution: zed.rainxch.core.domain.model.installation.InstallerAttribution,
     ) {
         viewModelScope.launch {
             runCatching {
@@ -363,6 +368,7 @@ class TweaksViewModel(
                     )
                 }
             }.onFailure { error ->
+                if (error is CancellationException) throw error
                 logger.error("TweaksViewModel: failed to persist installer attribution", error)
                 _state.update {
                     it.copy(installerAttributionCustomError = "write_failed")
@@ -379,9 +385,11 @@ class TweaksViewModel(
                 }
                 .collect { attribution ->
                     _state.update { current ->
-                        val isCustom = attribution is zed.rainxch.core.domain.model.InstallerAttribution.Custom
-                        val customDraft = (attribution as? zed.rainxch.core.domain.model.InstallerAttribution.Custom)?.packageName
-                            ?: current.installerAttributionCustomDraft
+                        val isCustom =
+                            attribution is zed.rainxch.core.domain.model.installation.InstallerAttribution.Custom
+                        val customDraft =
+                            (attribution as? zed.rainxch.core.domain.model.installation.InstallerAttribution.Custom)?.packageName
+                                ?: current.installerAttributionCustomDraft
                         current.copy(
                             installerAttribution = attribution,
                             installerAttributionCustomDraft = customDraft,
@@ -446,12 +454,10 @@ class TweaksViewModel(
         }
     }
 
-    private fun loadTelemetryEnabled() {
+    private fun loadContentWidth() {
         viewModelScope.launch {
-            tweaksRepository.getTelemetryEnabled().collect { enabled ->
-                _state.update {
-                    it.copy(isTelemetryEnabled = enabled)
-                }
+            tweaksRepository.getContentWidth().collect { width ->
+                _state.update { it.copy(contentWidth = width) }
             }
         }
     }
@@ -472,16 +478,42 @@ class TweaksViewModel(
                 _state.update { it.copy(youdaoAppSecret = appSecret) }
             }
         }
+        viewModelScope.launch {
+            tweaksRepository.getLibreTranslateBaseUrl().collect { url ->
+                _state.update { it.copy(libreTranslateBaseUrl = url) }
+            }
+        }
+        viewModelScope.launch {
+            tweaksRepository.getLibreTranslateApiKey().collect { apiKey ->
+                _state.update { it.copy(libreTranslateApiKey = apiKey) }
+            }
+        }
+        viewModelScope.launch {
+            tweaksRepository.getDeeplAuthKey().collect { authKey ->
+                _state.update { it.copy(deeplAuthKey = authKey) }
+            }
+        }
+        viewModelScope.launch {
+            tweaksRepository.getMicrosoftTranslatorKey().collect { key ->
+                _state.update { it.copy(microsoftTranslatorKey = key) }
+            }
+        }
+        viewModelScope.launch {
+            tweaksRepository.getMicrosoftTranslatorRegion().collect { region ->
+                _state.update { it.copy(microsoftTranslatorRegion = region) }
+            }
+        }
     }
 
     private fun evaluateBatteryOptimizationCard() {
         viewModelScope.launch {
             val dismissed =
                 runCatching {
-                    withTimeoutOrNull(BATTERY_OPT_PREF_READ_TIMEOUT_MS) {
+                    withTimeoutOrNull(BATTERY_OPT_PREF_READ_TIMEOUT_MS.milliseconds) {
                         tweaksRepository.getBatteryOptimizationPromptDismissed().firstOrNull()
                     }
                 }.onFailure { error ->
+                    if (error is CancellationException) throw error
                     logger.error(
                         "TweaksViewModel: failed to read battery-opt dismissed flag",
                         error,
@@ -489,8 +521,8 @@ class TweaksViewModel(
                 }.getOrNull() ?: false
             val show =
                 aggressiveOemDetector.isAggressiveOem() &&
-                    !aggressiveOemDetector.isBatteryOptimizationIgnored() &&
-                    !dismissed
+                        !aggressiveOemDetector.isBatteryOptimizationIgnored() &&
+                        !dismissed
             _state.update { it.copy(showBatteryOptimizationCard = show) }
         }
     }
@@ -499,6 +531,19 @@ class TweaksViewModel(
         viewModelScope.launch {
             tweaksRepository.getAppLanguage().collect { tag ->
                 _state.update { it.copy(selectedAppLanguage = tag) }
+            }
+        }
+    }
+
+    private fun loadAutoTranslate() {
+        viewModelScope.launch {
+            tweaksRepository.getAutoTranslateEnabled().collect { enabled ->
+                _state.update { it.copy(autoTranslateEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            tweaksRepository.getAutoTranslateTargetLang().collect { tag ->
+                _state.update { it.copy(autoTranslateTargetLang = tag) }
             }
         }
     }
@@ -525,6 +570,24 @@ class TweaksViewModel(
 
             TweaksAction.OnHiddenRepositoriesClick -> {
                 // Handled in composable (navigates to the hidden-repositories screen).
+            }
+
+            is TweaksAction.OnPersonalitySelected -> {
+                viewModelScope.launch {
+                    tweaksRepository.setPersonality(action.personality)
+                }
+            }
+
+            is TweaksAction.OnAccentSelected -> {
+                viewModelScope.launch {
+                    tweaksRepository.setAccentId(action.accent)
+                }
+            }
+
+            is TweaksAction.OnMangaPaperSelected -> {
+                viewModelScope.launch {
+                    tweaksRepository.setMangaPaper(action.paper)
+                }
             }
 
             is TweaksAction.OnThemeColorSelected -> {
@@ -557,12 +620,15 @@ class TweaksViewModel(
                 }
             }
 
+            is TweaksAction.OnContentWidthSelected -> {
+                viewModelScope.launch {
+                    tweaksRepository.setContentWidth(action.width)
+                }
+            }
+
             is TweaksAction.OnProxyTypeSelected -> {
                 mutateForm(action.scope) { it.copy(type = action.type) }
-                // NONE / SYSTEM have no form fields — persist immediately
-                // since there's nothing left for the user to fill in. For
-                // HTTP / SOCKS, wait for an explicit Save so validation
-                // can run against a completed form.
+
                 if (action.type == ProxyType.NONE || action.type == ProxyType.SYSTEM) {
                     val config =
                         if (action.type == ProxyType.NONE) {
@@ -574,14 +640,15 @@ class TweaksViewModel(
                         runCatching {
                             proxyRepository.setProxyConfig(action.scope, config)
                         }.onSuccess {
-                            // Committed — allow preferences-flow hydration
-                            // to resume for this scope.
+
                             clearDirty(action.scope)
                             _events.send(TweaksEvent.OnProxySaved)
                         }.onFailure { error ->
+                            if (error is CancellationException) throw error
                             _events.send(
                                 TweaksEvent.OnProxySaveError(
-                                    error.message ?: getString(Res.string.failed_to_save_proxy_settings),
+                                    error.message
+                                        ?: getString(Res.string.failed_to_save_proxy_settings),
                                 ),
                             )
                         }
@@ -613,11 +680,7 @@ class TweaksViewModel(
 
             is TweaksAction.OnProxySave -> {
                 val form = _state.value.formFor(action.scope)
-                // Only HTTP/SOCKS need host+port — validate for those
-                // only. NONE/SYSTEM carry no form fields and would
-                // otherwise be rejected with "host required" for no
-                // reason if something ever triggered Save for them
-                // (today the UI doesn't, but defense in depth).
+
                 val config: ProxyConfig =
                     when (form.type) {
                         ProxyType.NONE -> ProxyConfig.None
@@ -669,9 +732,11 @@ class TweaksViewModel(
                         clearDirty(action.scope)
                         _events.send(TweaksEvent.OnProxySaved)
                     }.onFailure { error ->
+                        if (error is CancellationException) throw error
                         _events.send(
                             TweaksEvent.OnProxySaveError(
-                                error.message ?: getString(Res.string.failed_to_save_proxy_settings),
+                                error.message
+                                    ?: getString(Res.string.failed_to_save_proxy_settings),
                             ),
                         )
                     }
@@ -688,7 +753,7 @@ class TweaksViewModel(
                         try {
                             proxyTester.test(config)
                         } catch (e: CancellationException) {
-                            // Preserve structured concurrency — never swallow.
+
                             throw e
                         } catch (e: Exception) {
                             ProxyTestOutcome.Failure.Unknown(e.message)
@@ -719,13 +784,13 @@ class TweaksViewModel(
 
             TweaksAction.OnInstallerAttributionSystemDefault -> {
                 persistInstallerAttribution(
-                    zed.rainxch.core.domain.model.InstallerAttribution.SystemDefault,
+                    zed.rainxch.core.domain.model.installation.InstallerAttribution.SystemDefault,
                 )
             }
 
             is TweaksAction.OnInstallerAttributionPresetSelected -> {
                 persistInstallerAttribution(
-                    zed.rainxch.core.domain.model.InstallerAttribution.Preset(action.key),
+                    zed.rainxch.core.domain.model.installation.InstallerAttribution.Preset(action.key),
                 )
             }
 
@@ -749,7 +814,10 @@ class TweaksViewModel(
 
             TweaksAction.OnInstallerAttributionCustomSave -> {
                 val draft = _state.value.installerAttributionCustomDraft.trim()
-                if (!zed.rainxch.core.domain.model.InstallerAttributionDefaults.isValidPackageName(draft)) {
+                if (!zed.rainxch.core.domain.model.installation.InstallerAttributionDefaults.isValidPackageName(
+                        draft
+                    )
+                ) {
                     _state.update {
                         it.copy(installerAttributionCustomError = "invalid")
                     }
@@ -757,12 +825,18 @@ class TweaksViewModel(
                     viewModelScope.launch {
                         runCatching {
                             tweaksRepository.setInstallerAttribution(
-                                zed.rainxch.core.domain.model.InstallerAttribution.Custom(draft),
+                                zed.rainxch.core.domain.model.installation.InstallerAttribution.Custom(
+                                    draft
+                                ),
                             )
                         }.onSuccess {
                             _state.update { it.copy(installerAttributionCustomError = null) }
                         }.onFailure { error ->
-                            logger.error("TweaksViewModel: failed to persist installer attribution", error)
+                            if (error is CancellationException) throw error
+                            logger.error(
+                                "TweaksViewModel: failed to persist installer attribution",
+                                error
+                            )
                             _state.update { it.copy(installerAttributionCustomError = "write_failed") }
                         }
                     }
@@ -832,16 +906,18 @@ class TweaksViewModel(
                 _state.update { it.copy(isClearDownloadsDialogVisible = false) }
                 viewModelScope.launch {
                     runCatching {
-                        profileRepository.clearCache()
+                        cacheRepository.clearCache()
                     }.onSuccess {
                         cacheSizeJob?.cancel()
                         cacheSizeJob = null
                         refreshCacheSize()
                         _events.send(TweaksEvent.OnCacheCleared)
                     }.onFailure { error ->
+                        if (error is CancellationException) throw error
                         _events.send(
                             TweaksEvent.OnCacheClearError(
-                                error.message ?: "Failed to clear downloads",
+                                error.message
+                                    ?: getString(Res.string.tweaks_clear_downloads_failed),
                             ),
                         )
                     }
@@ -858,44 +934,70 @@ class TweaksViewModel(
 
             TweaksAction.OnFeedbackClick ->
                 _state.update { it.copy(isFeedbackSheetVisible = true) }
+
             TweaksAction.OnFeedbackDismiss ->
                 _state.update { it.copy(isFeedbackSheetVisible = false) }
 
-            is TweaksAction.OnTelemetryToggled -> {
-                viewModelScope.launch {
-                    tweaksRepository.setTelemetryEnabled(action.enabled)
-                }
-            }
+            TweaksAction.OnLanguagePickerOpen ->
+                _state.update { it.copy(isLanguageSheetVisible = true, languageQuery = "") }
 
-            TweaksAction.OnResetAnalyticsId -> {
-                viewModelScope.launch {
-                    // Clear the telemetry buffer *before* resetting the ID.
-                    // Order matters: any buffered event still carries the
-                    // old device ID in its EventRequest payload, so draining
-                    // them after the reset would leak the old ID to the
-                    // backend attached to "fresh start" identity semantics.
-                    telemetryRepository.clearPending()
-                    deviceIdentityRepository.resetDeviceId()
-                    _events.send(TweaksEvent.OnAnalyticsIdReset)
+            TweaksAction.OnLanguagePickerDismiss ->
+                _state.update { it.copy(isLanguageSheetVisible = false) }
+
+            is TweaksAction.OnLanguageQueryChange ->
+                _state.update { it.copy(languageQuery = action.query) }
+
+            TweaksAction.OnTranslationProviderExpandToggle ->
+                _state.update { it.copy(translationProviderExpanded = !it.translationProviderExpanded) }
+
+            TweaksAction.OnTranslationTargetPickerOpen ->
+                _state.update { it.copy(translationTargetPickerOpen = true, languageQuery = "") }
+
+            TweaksAction.OnTranslationTargetPickerDismiss ->
+                _state.update { it.copy(translationTargetPickerOpen = false) }
+
+            TweaksAction.OnConnectionPasteSheetOpen ->
+                _state.update {
+                    it.copy(
+                        connectionPasteSheetOpen = true,
+                        proxyPasteUrlInput = "",
+                        proxyPasteUrlError = false,
+                    )
                 }
-            }
+
+            TweaksAction.OnConnectionPasteSheetDismiss ->
+                _state.update { it.copy(connectionPasteSheetOpen = false) }
+
+            TweaksAction.OnConnectionMasterExpandToggle ->
+                _state.update { it.copy(connectionMasterExpanded = !it.connectionMasterExpanded) }
+
+            is TweaksAction.OnProxyScopeExpandToggle ->
+                _state.update {
+                    it.copy(
+                        expandedProxyScope =
+                            if (it.expandedProxyScope == action.scope) null else action.scope,
+                    )
+                }
+
+            is TweaksAction.OnDesktopSectionSelected ->
+                _state.update { it.copy(desktopSection = action.section) }
 
             is TweaksAction.OnTranslationProviderSelected -> {
                 when (action.provider) {
                     TranslationProvider.GOOGLE -> {
-                        // No credentials required — persist immediately
-                        // and clear any pending draft selection.
+
                         _state.update { it.copy(draftTranslationProvider = null) }
                         viewModelScope.launch {
                             tweaksRepository.setTranslationProvider(action.provider)
                             _events.send(TweaksEvent.OnTranslationProviderSaved)
                         }
                     }
+
                     TranslationProvider.YOUDAO -> {
                         val current = _state.value
                         val hasCreds =
                             current.youdaoAppKey.isNotBlank() &&
-                                current.youdaoAppSecret.isNotBlank()
+                                    current.youdaoAppSecret.isNotBlank()
                         if (hasCreds) {
                             _state.update { it.copy(draftTranslationProvider = null) }
                             viewModelScope.launch {
@@ -903,16 +1005,50 @@ class TweaksViewModel(
                                 _events.send(TweaksEvent.OnTranslationProviderSaved)
                             }
                         } else {
-                            // No credentials yet — expose the selection as
-                            // a draft so the UI expands the credentials
-                            // form, but don't commit to storage. If we
-                            // persisted here the next translation attempt
-                            // would fail with "not configured" and any
-                            // other repository that observes the flow
-                            // would snap back on the next re-emission.
-                            // Committed later from [OnYoudaoCredentialsSave].
+
                             _state.update {
                                 it.copy(draftTranslationProvider = TranslationProvider.YOUDAO)
+                            }
+                        }
+                    }
+
+                    TranslationProvider.LIBRE_TRANSLATE -> {
+
+                        _state.update { it.copy(draftTranslationProvider = null) }
+                        viewModelScope.launch {
+                            tweaksRepository.setTranslationProvider(action.provider)
+                            _events.send(TweaksEvent.OnTranslationProviderSaved)
+                        }
+                    }
+
+                    TranslationProvider.DEEPL -> {
+                        val current = _state.value
+                        val hasCreds = current.deeplAuthKey.isNotBlank()
+                        if (hasCreds) {
+                            _state.update { it.copy(draftTranslationProvider = null) }
+                            viewModelScope.launch {
+                                tweaksRepository.setTranslationProvider(action.provider)
+                                _events.send(TweaksEvent.OnTranslationProviderSaved)
+                            }
+                        } else {
+                            _state.update {
+                                it.copy(draftTranslationProvider = TranslationProvider.DEEPL)
+                            }
+                        }
+                    }
+
+                    TranslationProvider.MICROSOFT -> {
+                        val current = _state.value
+                        val hasCreds = current.microsoftTranslatorKey.isNotBlank()
+                        if (hasCreds) {
+                            _state.update { it.copy(draftTranslationProvider = null) }
+                            viewModelScope.launch {
+                                tweaksRepository.setTranslationProvider(action.provider)
+                                _events.send(TweaksEvent.OnTranslationProviderSaved)
+                            }
+                        } else {
+                            _state.update {
+                                it.copy(draftTranslationProvider = TranslationProvider.MICROSOFT)
                             }
                         }
                     }
@@ -938,36 +1074,138 @@ class TweaksViewModel(
                 viewModelScope.launch {
                     tweaksRepository.setYoudaoAppKey(current.youdaoAppKey)
                     tweaksRepository.setYoudaoAppSecret(current.youdaoAppSecret)
-                    // Auto-switch to YOUDAO when the user explicitly saves
-                    // credentials — saves them an extra tap and matches
-                    // the implicit intent ("I just configured this, use
-                    // it"). Also covers the "draft" case where the chip
-                    // was picked but not yet persisted because creds
-                    // were missing.
+
                     val shouldActivate =
                         current.youdaoAppKey.isNotBlank() &&
-                            current.youdaoAppSecret.isNotBlank() &&
-                            (
-                                current.translationProvider != TranslationProvider.YOUDAO ||
-                                    current.draftTranslationProvider == TranslationProvider.YOUDAO
-                            )
+                                current.youdaoAppSecret.isNotBlank() &&
+                                (
+                                        current.translationProvider != TranslationProvider.YOUDAO ||
+                                                current.draftTranslationProvider == TranslationProvider.YOUDAO
+                                        )
                     if (shouldActivate) {
                         tweaksRepository.setTranslationProvider(TranslationProvider.YOUDAO)
                     }
-                    // Drop any draft — either we committed it above or
-                    // the user emptied fields and cancelled implicitly.
+
                     _state.update { it.copy(draftTranslationProvider = null) }
                     _events.send(TweaksEvent.OnYoudaoCredentialsSaved)
                 }
             }
 
+            is TweaksAction.OnLibreTranslateBaseUrlChanged -> {
+                _state.update { it.copy(libreTranslateBaseUrl = action.url) }
+            }
+
+            is TweaksAction.OnLibreTranslateApiKeyChanged -> {
+                _state.update { it.copy(libreTranslateApiKey = action.apiKey) }
+            }
+
+            TweaksAction.OnLibreTranslateApiKeyVisibilityToggle -> {
+                _state.update {
+                    it.copy(isLibreTranslateApiKeyVisible = !it.isLibreTranslateApiKeyVisible)
+                }
+            }
+
+            TweaksAction.OnLibreTranslateCredentialsSave -> {
+                val current = _state.value
+                viewModelScope.launch {
+                    tweaksRepository.setLibreTranslateBaseUrl(current.libreTranslateBaseUrl)
+                    tweaksRepository.setLibreTranslateApiKey(current.libreTranslateApiKey)
+                    val shouldActivate =
+                        current.libreTranslateBaseUrl.isNotBlank() &&
+                                (
+                                        current.translationProvider != TranslationProvider.LIBRE_TRANSLATE ||
+                                                current.draftTranslationProvider == TranslationProvider.LIBRE_TRANSLATE
+                                        )
+                    if (shouldActivate) {
+                        tweaksRepository.setTranslationProvider(TranslationProvider.LIBRE_TRANSLATE)
+                    }
+                    _state.update { it.copy(draftTranslationProvider = null) }
+                    _events.send(TweaksEvent.OnLibreTranslateCredentialsSaved)
+                }
+            }
+
+            is TweaksAction.OnDeeplAuthKeyChanged -> {
+                _state.update { it.copy(deeplAuthKey = action.authKey) }
+            }
+
+            TweaksAction.OnDeeplAuthKeyVisibilityToggle -> {
+                _state.update {
+                    it.copy(isDeeplAuthKeyVisible = !it.isDeeplAuthKeyVisible)
+                }
+            }
+
+            TweaksAction.OnDeeplCredentialsSave -> {
+                val current = _state.value
+                viewModelScope.launch {
+                    tweaksRepository.setDeeplAuthKey(current.deeplAuthKey)
+                    val shouldActivate =
+                        current.deeplAuthKey.isNotBlank() &&
+                                (
+                                        current.translationProvider != TranslationProvider.DEEPL ||
+                                                current.draftTranslationProvider == TranslationProvider.DEEPL
+                                        )
+                    if (shouldActivate) {
+                        tweaksRepository.setTranslationProvider(TranslationProvider.DEEPL)
+                    }
+                    _state.update { it.copy(draftTranslationProvider = null) }
+                    _events.send(TweaksEvent.OnDeeplCredentialsSaved)
+                }
+            }
+
+            is TweaksAction.OnMicrosoftTranslatorKeyChanged -> {
+                _state.update { it.copy(microsoftTranslatorKey = action.key) }
+            }
+
+            is TweaksAction.OnMicrosoftTranslatorRegionChanged -> {
+                _state.update { it.copy(microsoftTranslatorRegion = action.region) }
+            }
+
+            TweaksAction.OnMicrosoftTranslatorKeyVisibilityToggle -> {
+                _state.update {
+                    it.copy(isMicrosoftTranslatorKeyVisible = !it.isMicrosoftTranslatorKeyVisible)
+                }
+            }
+
+            TweaksAction.OnMicrosoftTranslatorCredentialsSave -> {
+                val current = _state.value
+                viewModelScope.launch {
+                    tweaksRepository.setMicrosoftTranslatorKey(current.microsoftTranslatorKey)
+                    tweaksRepository.setMicrosoftTranslatorRegion(current.microsoftTranslatorRegion)
+                    val shouldActivate =
+                        current.microsoftTranslatorKey.isNotBlank() &&
+                                (
+                                        current.translationProvider != TranslationProvider.MICROSOFT ||
+                                                current.draftTranslationProvider == TranslationProvider.MICROSOFT
+                                        )
+                    if (shouldActivate) {
+                        tweaksRepository.setTranslationProvider(TranslationProvider.MICROSOFT)
+                    }
+                    _state.update { it.copy(draftTranslationProvider = null) }
+                    _events.send(TweaksEvent.OnMicrosoftTranslatorCredentialsSaved)
+                }
+            }
+
             is TweaksAction.OnAppLanguageSelected -> {
+                _state.update { it.copy(isLanguageSheetVisible = false) }
                 if (action.tag == _state.value.selectedAppLanguage) return
                 viewModelScope.launch {
                     tweaksRepository.setAppLanguage(action.tag)
-                    if (getPlatform() != Platform.ANDROID) {
+                    if (isDesktop()) {
                         _events.send(TweaksEvent.OnAppLanguageChangeRequiresRestart)
                     }
+                }
+            }
+
+            is TweaksAction.OnAutoTranslateEnabledToggle -> {
+                viewModelScope.launch {
+                    tweaksRepository.setAutoTranslateEnabled(action.enabled)
+                }
+            }
+
+            is TweaksAction.OnAutoTranslateTargetSelected -> {
+                _state.update { it.copy(translationTargetPickerOpen = false) }
+                viewModelScope.launch {
+                    tweaksRepository.setAutoTranslateTargetLang(action.tag)
                 }
             }
 
@@ -983,6 +1221,7 @@ class TweaksViewModel(
                     runCatching {
                         tweaksRepository.setBatteryOptimizationPromptDismissed(true)
                     }.onFailure {
+                        if (it is CancellationException) throw it
                         logger.error(
                             "TweaksViewModel: failed to persist battery-opt dismiss",
                             it,
@@ -995,15 +1234,403 @@ class TweaksViewModel(
             TweaksAction.OnReevaluateBatteryOptimizationCard -> {
                 evaluateBatteryOptimizationCard()
             }
+
+            TweaksAction.OnOpenCustomForgesDialog -> {
+                _state.update {
+                    it.copy(
+                        showCustomForgesDialog = true,
+                        customForgeDraft = "",
+                        customForgeError = null,
+                    )
+                }
+            }
+
+            TweaksAction.OnDismissCustomForgesDialog -> {
+                _state.update { it.copy(showCustomForgesDialog = false) }
+            }
+
+            is TweaksAction.OnCustomForgeDraftChanged -> {
+                _state.update { it.copy(customForgeDraft = action.draft, customForgeError = null) }
+            }
+
+            TweaksAction.OnAddCustomForge -> {
+                val raw = _state.value.customForgeDraft
+                    .trim()
+                    .lowercase()
+                    .removePrefix("https://")
+                    .removePrefix("http://")
+                    .substringBefore('/')
+                viewModelScope.launch {
+                    if (raw.isEmpty() || !raw.contains('.') || raw.contains(' ')) {
+                        _state.update {
+                            it.copy(customForgeError = getString(Res.string.tweaks_custom_forge_invalid_hostname))
+                        }
+                        return@launch
+                    }
+                    val result = runCatching { tweaksRepository.addCustomForgeHost(raw) }
+                    if (result.isSuccess) {
+                        _state.update { it.copy(customForgeDraft = "", customForgeError = null) }
+                    } else {
+
+                        _state.update {
+                            it.copy(
+                                customForgeError = result.exceptionOrNull()?.message
+                                    ?: getString(Res.string.tweaks_custom_forge_save_failed),
+                            )
+                        }
+                    }
+                }
+            }
+
+            is TweaksAction.OnRemoveCustomForge -> {
+                viewModelScope.launch {
+                    val result = runCatching { tweaksRepository.removeCustomForgeHost(action.host) }
+                    if (result.isFailure) {
+                        _state.update {
+                            it.copy(
+                                customForgeError = result.exceptionOrNull()?.message
+                                    ?: getString(Res.string.tweaks_custom_forge_remove_failed),
+                            )
+                        }
+                    }
+                }
+            }
+
+            is TweaksAction.OnMasterProxyTypeSelected -> {
+                mutateMasterForm { it.copy(type = action.type) }
+
+                if (action.type == ProxyType.NONE || action.type == ProxyType.SYSTEM) {
+                    val config =
+                        if (action.type == ProxyType.NONE) {
+                            ProxyConfig.None
+                        } else {
+                            ProxyConfig.System
+                        }
+                    viewModelScope.launch {
+                        runCatching {
+                            proxyRepository.setMasterProxyConfig(config)
+                            ProxyScope.entries.forEach { scope ->
+                                if (_state.value.useMain(scope)) {
+                                    proxyRepository.setProxyConfig(scope, config)
+                                }
+                            }
+                        }.onSuccess {
+                            _state.update {
+                                it.copy(
+                                    masterProxyForm = it.masterProxyForm.copy(isDraftDirty = false),
+                                )
+                            }
+                            _events.send(TweaksEvent.OnProxySaved)
+                        }.onFailure { error ->
+                            if (error is CancellationException) throw error
+                            _events.send(
+                                TweaksEvent.OnProxySaveError(
+                                    error.message
+                                        ?: getString(Res.string.failed_to_save_proxy_settings),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            is TweaksAction.OnMasterProxyHostChanged -> {
+                mutateMasterForm { it.copy(host = action.host) }
+            }
+
+            is TweaksAction.OnMasterProxyPortChanged -> {
+                mutateMasterForm { it.copy(port = action.port) }
+            }
+
+            is TweaksAction.OnMasterProxyUsernameChanged -> {
+                mutateMasterForm { it.copy(username = action.username) }
+            }
+
+            is TweaksAction.OnMasterProxyPasswordChanged -> {
+                mutateMasterForm { it.copy(password = action.password) }
+            }
+
+            TweaksAction.OnMasterProxyPasswordVisibilityToggle -> {
+                mutateMasterForm { it.copy(isPasswordVisible = !it.isPasswordVisible) }
+            }
+
+            is TweaksAction.OnProxyPasteUrlChanged -> {
+                _state.update { it.copy(proxyPasteUrlInput = action.value, proxyPasteUrlError = false) }
+            }
+
+            TweaksAction.OnProxyPasteUrlSubmit -> {
+                val parsed = parseProxyUrl(_state.value.proxyPasteUrlInput)
+                if (parsed == null) {
+                    _state.update { it.copy(proxyPasteUrlError = true) }
+                } else {
+                    _state.update {
+                        it.copy(
+                            connectionPasteSheetOpen = false,
+                            proxyPasteUrlInput = "",
+                            proxyPasteUrlError = false,
+                        )
+                    }
+                    mutateMasterForm {
+                        it.copy(
+                            type = parsed.type,
+                            host = parsed.host,
+                            port = parsed.port.toString(),
+                            username = parsed.username.orEmpty(),
+                            password = parsed.password.orEmpty(),
+                        )
+                    }
+                }
+            }
+
+            TweaksAction.OnMasterProxySave -> {
+                val config = buildMasterProxyConfig() ?: return
+                viewModelScope.launch {
+                    runCatching {
+                        proxyRepository.setMasterProxyConfig(config)
+                        ProxyScope.entries.forEach { scope ->
+                            if (_state.value.useMain(scope)) {
+                                proxyRepository.setProxyConfig(scope, config)
+                            }
+                        }
+                    }.onSuccess {
+                        _state.update {
+                            it.copy(
+                                masterProxyForm = it.masterProxyForm.copy(isDraftDirty = false),
+                            )
+                        }
+                        _events.send(TweaksEvent.OnProxySaved)
+                    }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                        _events.send(
+                            TweaksEvent.OnProxySaveError(
+                                error.message
+                                    ?: getString(Res.string.failed_to_save_proxy_settings),
+                            ),
+                        )
+                    }
+                }
+            }
+
+            TweaksAction.OnMasterProxyTest -> {
+                val form = _state.value.masterProxyForm
+                if (form.isTestInProgress) return
+                val config = buildMasterProxyConfigForTest() ?: return
+                _state.update {
+                    it.copy(masterProxyForm = it.masterProxyForm.copy(isTestInProgress = true))
+                }
+                viewModelScope.launch {
+                    val results = try {
+                        kotlinx.coroutines.coroutineScope {
+                            val search = async {
+                                runProbe(config, "https://api.github.com/zen")
+                            }
+                            val download = async {
+                                runProbe(config, "https://github.com/robots.txt")
+                            }
+                            val translation = async {
+                                runProbe(config, "https://translate.disroot.org")
+                            }
+                            Triple(search.await(), download.await(), translation.await())
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Triple<Long?, Long?, Long?>(null, null, null)
+                    } finally {
+                        _state.update {
+                            it.copy(
+                                masterProxyForm = it.masterProxyForm.copy(isTestInProgress = false),
+                            )
+                        }
+                    }
+                    _events.send(
+                        TweaksEvent.OnMasterProxyTestResult(
+                            searchMs = results.first,
+                            downloadMs = results.second,
+                            translationMs = results.third,
+                        ),
+                    )
+                }
+            }
+
+            TweaksAction.OnClearSeenHistoryRequest -> {
+                _state.update { it.copy(isClearSeenHistoryDialogVisible = true) }
+            }
+
+            TweaksAction.OnClearSeenHistoryDismiss -> {
+                _state.update { it.copy(isClearSeenHistoryDialogVisible = false) }
+            }
+
+            TweaksAction.OnClearSeenHistoryConfirm -> {
+                _state.update { it.copy(isClearSeenHistoryDialogVisible = false) }
+                onAction(TweaksAction.OnClearSeenRepos)
+            }
+
+            is TweaksAction.OnScopeUseMainToggled -> {
+                _state.update {
+                    it.copy(
+                        useMasterByScope = (it.useMasterByScope + (action.scope to action.useMain)).toImmutableMap(),
+                    )
+                }
+                viewModelScope.launch {
+                    runCatching {
+                        proxyRepository.setUseMaster(action.scope, action.useMain)
+                        if (action.useMain) {
+                            val master = proxyRepository.getMasterProxyConfig().first()
+                            if (master != null) {
+                                proxyRepository.setProxyConfig(action.scope, master)
+                            }
+                        }
+                    }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                        _events.send(
+                            TweaksEvent.OnProxySaveError(
+                                error.message
+                                    ?: getString(Res.string.failed_to_save_proxy_settings),
+                            ),
+                        )
+                    }
+                }
+            }
         }
     }
 
-    /**
-     * Builds the [ProxyConfig] to test from the current form state for [scope].
-     * For [ProxyType.HTTP] / [ProxyType.SOCKS] this requires a valid host and
-     * port — if either is missing the user is told via an error event and
-     * `null` is returned, mirroring the validation in [TweaksAction.OnProxySave].
-     */
+    private suspend fun runProbe(config: ProxyConfig, url: String): Long? = try {
+        val outcome = proxyTester.test(config, url)
+        (outcome as? ProxyTestOutcome.Success)?.latencyMs
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun buildMasterProxyConfigForTest(): ProxyConfig? {
+        val form = _state.value.masterProxyForm
+        return when (form.type) {
+            ProxyType.NONE -> ProxyConfig.None
+            ProxyType.SYSTEM -> ProxyConfig.System
+            ProxyType.HTTP -> {
+                val host = form.host.trim().takeIf { it.isNotEmpty() } ?: return null
+                val port = form.port.toIntOrNull() ?: return null
+                ProxyConfig.Http(
+                    host,
+                    port,
+                    form.username.takeIf { it.isNotBlank() },
+                    form.password.takeIf { it.isNotBlank() },
+                )
+            }
+
+            ProxyType.SOCKS -> {
+                val host = form.host.trim().takeIf { it.isNotEmpty() } ?: return null
+                val port = form.port.toIntOrNull() ?: return null
+                ProxyConfig.Socks(
+                    host,
+                    port,
+                    form.username.takeIf { it.isNotBlank() },
+                    form.password.takeIf { it.isNotBlank() },
+                )
+            }
+        }
+    }
+
+    private fun observeMasterProxyConfig() {
+        viewModelScope.launch {
+            proxyRepository.getMasterProxyConfig().collect { config ->
+                _state.update { state ->
+                    if (state.masterProxyForm.isDraftDirty) return@update state
+                    val existing = state.masterProxyForm
+                    val populated = when (config) {
+                        null -> existing.copy(type = ProxyType.NONE)
+                        is ProxyConfig.None -> existing.copy(
+                            type = ProxyType.NONE,
+                        )
+
+                        is ProxyConfig.System -> existing.copy(
+                            type = ProxyType.SYSTEM,
+                        )
+
+                        is ProxyConfig.Http -> existing.copy(
+                            type = ProxyType.HTTP,
+                            host = config.host,
+                            port = config.port.toString(),
+                            username = config.username.orEmpty(),
+                            password = config.password.orEmpty(),
+                        )
+
+                        is ProxyConfig.Socks -> existing.copy(
+                            type = ProxyType.SOCKS,
+                            host = config.host,
+                            port = config.port.toString(),
+                            username = config.username.orEmpty(),
+                            password = config.password.orEmpty(),
+                        )
+                    }
+                    state.copy(masterProxyForm = populated)
+                }
+            }
+        }
+    }
+
+    private fun observeUseMasterFlags() {
+        ProxyScope.entries.forEach { scope ->
+            viewModelScope.launch {
+                proxyRepository.getUseMaster(scope).collect { useMaster ->
+                    _state.update { state ->
+                        state.copy(
+                            useMasterByScope = (state.useMasterByScope + (scope to useMaster)).toImmutableMap(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun mutateMasterForm(block: (ProxyScopeFormState) -> ProxyScopeFormState) {
+        _state.update { state ->
+            val updated = block(state.masterProxyForm).copy(isDraftDirty = true)
+            state.copy(masterProxyForm = updated)
+        }
+    }
+
+    private fun buildMasterProxyConfig(): ProxyConfig? {
+        val form = _state.value.masterProxyForm
+        return when (form.type) {
+            ProxyType.NONE -> ProxyConfig.None
+            ProxyType.SYSTEM -> ProxyConfig.System
+            ProxyType.HTTP, ProxyType.SOCKS -> {
+                val port = form.port.toIntOrNull()?.takeIf { it in 1..65535 } ?: run {
+                    viewModelScope.launch {
+                        _events.send(
+                            TweaksEvent.OnProxySaveError(
+                                getString(Res.string.invalid_proxy_port),
+                            ),
+                        )
+                    }
+                    return null
+                }
+                val host = form.host.trim().takeIf { isValidProxyHost(it) } ?: run {
+                    val isBlank = form.host.isBlank()
+                    viewModelScope.launch {
+                        val msg = if (isBlank) {
+                            getString(Res.string.proxy_host_required)
+                        } else {
+                            getString(Res.string.proxy_host_invalid)
+                        }
+                        _events.send(TweaksEvent.OnProxySaveError(msg))
+                    }
+                    return null
+                }
+                val username = form.username.takeIf { it.isNotBlank() }
+                val password = form.password.takeIf { it.isNotBlank() }
+                if (form.type == ProxyType.HTTP) {
+                    ProxyConfig.Http(host, port, username, password)
+                } else {
+                    ProxyConfig.Socks(host, port, username, password)
+                }
+            }
+        }
+    }
+
     private fun buildProxyConfigForTest(scope: ProxyScope): ProxyConfig? {
         val form = _state.value.formFor(scope)
         return when (form.type) {
@@ -1050,19 +1677,6 @@ class TweaksViewModel(
         }
     }
 
-    /**
-     * Light-but-real proxy host validator. Accepts:
-     *  - IPv4 dotted-quad (`192.168.1.1`) with octet range 0..255
-     *  - IPv6 literal, with or without surrounding brackets (`::1`,
-     *    `[2001:db8::1]`) — character-level only, doesn't validate
-     *    canonical form
-     *  - RFC 1123 hostname — labels of 1..63 alphanumeric / hyphen
-     *    characters separated by dots, must start/end with alphanumeric
-     *
-     * Rejects: garbage strings (`not a url`), schemes (`http://...`),
-     * paths (`example.com/api`), spaces, control characters. Mirrors the
-     * port validator's "reject and show clear error" contract.
-     */
     private fun isValidProxyHost(raw: String): Boolean {
         val host = raw.trim()
         if (host.isBlank()) return false
@@ -1102,10 +1716,7 @@ class TweaksViewModel(
                 )
 
             is ProxyTestOutcome.Failure.Unknown ->
-                // Raw exception messages are platform-specific, untranslated,
-                // and may leak internal detail — always show the localized
-                // fallback to the user. The original `message` is intentionally
-                // dropped here; surface it via logging if diagnostics are needed.
+
                 TweaksEvent.OnProxyTestError(getString(Res.string.proxy_test_error_unknown))
         }
 }

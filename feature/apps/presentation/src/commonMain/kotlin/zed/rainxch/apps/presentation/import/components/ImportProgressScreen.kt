@@ -6,9 +6,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import zed.rainxch.core.presentation.components.buttons.KomiButton
+import zed.rainxch.core.presentation.components.buttons.KomiButtonVariant
+import zed.rainxch.core.presentation.components.progress.KomiCircularProgress
+import zed.rainxch.core.presentation.components.text.KomiText
+import zed.rainxch.core.presentation.components.text.KomiTextRole
+import zed.rainxch.core.presentation.locals.LocalPersonality
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,6 +30,7 @@ import zed.rainxch.apps.presentation.import.model.ImportPhase
 import zed.rainxch.githubstore.core.presentation.res.Res
 import zed.rainxch.githubstore.core.presentation.res.external_import_progress_auto_importing
 import zed.rainxch.githubstore.core.presentation.res.external_import_progress_scanning
+import zed.rainxch.githubstore.core.presentation.res.external_import_progress_skip
 import zed.rainxch.githubstore.core.presentation.res.external_import_progress_subtitle_count
 import zed.rainxch.githubstore.core.presentation.res.external_import_progress_working
 
@@ -32,6 +39,8 @@ fun ImportProgressScreen(
     phase: ImportPhase,
     totalCandidates: Int,
     modifier: Modifier = Modifier,
+    canSkip: Boolean = false,
+    onSkip: () -> Unit = {},
 ) {
     val headline =
         when (phase) {
@@ -39,6 +48,8 @@ fun ImportProgressScreen(
             ImportPhase.AutoImporting -> stringResource(Res.string.external_import_progress_auto_importing)
             else -> stringResource(Res.string.external_import_progress_working)
         }
+
+    val colors = LocalPersonality.current.colors
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -49,31 +60,43 @@ fun ImportProgressScreen(
             verticalArrangement = Arrangement.spacedBy(20.dp),
             modifier = Modifier.padding(24.dp),
         ) {
-            CircularProgressIndicator(
+            KomiCircularProgress(
                 modifier = Modifier.size(56.dp),
-                strokeWidth = 4.dp,
             )
 
-            Text(
+            KomiText(
                 text = headline,
-                style = MaterialTheme.typography.titleLarge,
+                role = KomiTextRole.Title,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = colors.onSurface,
                 textAlign = TextAlign.Center,
+                uppercase = false,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
 
-            Text(
+            KomiText(
                 text =
                     pluralStringResource(
                         Res.plurals.external_import_progress_subtitle_count,
                         totalCandidates,
                         totalCandidates,
                     ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                role = KomiTextRole.Body,
+                color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+
+            AnimatedVisibility(
+                visible = canSkip,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                KomiButton(
+                    onClick = onSkip,
+                    label = stringResource(Res.string.external_import_progress_skip),
+                    variant = KomiButtonVariant.Text,
+                )
+            }
         }
     }
 }

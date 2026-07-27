@@ -1,44 +1,40 @@
 package zed.rainxch.details.presentation.components
 
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import zed.rainxch.core.presentation.components.buttons.KomiButton
+import zed.rainxch.core.presentation.components.buttons.KomiButtonSize
+import zed.rainxch.core.presentation.components.buttons.KomiButtonVariant
+import zed.rainxch.core.presentation.components.icon.KomiIcon
+import zed.rainxch.core.presentation.components.text.KomiText
+import zed.rainxch.core.presentation.components.text.KomiTextRole
+import zed.rainxch.core.presentation.locals.LocalPersonality
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import org.jetbrains.compose.resources.stringResource
@@ -48,15 +44,6 @@ import zed.rainxch.githubstore.core.presentation.res.apk_inspect_coachmark_body
 import zed.rainxch.githubstore.core.presentation.res.apk_inspect_coachmark_dismiss
 import zed.rainxch.githubstore.core.presentation.res.apk_inspect_coachmark_title
 
-/**
- * Discoverable entry point for the APK Inspect sheet.
- *
- * Renders a 52dp circular icon button next to the install button. When
- * [showCoachmark] is true, the button does a slow pulse + tilt and a
- * tooltip-style coachmark renders above the icon, anchored with an
- * arrow. The coachmark is one-shot per user — tapping it (or the
- * button) dismisses and persists via [onCoachmarkDismiss].
- */
 @Composable
 fun InspectApkButton(
     showCoachmark: Boolean,
@@ -64,24 +51,29 @@ fun InspectApkButton(
     onCoachmarkDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = LocalPersonality.current.colors
+    val buttonShape = RoundedCornerShape(LocalPersonality.current.shape.cornerSmall)
     val pulse by rememberPulse(active = showCoachmark)
     val tilt by rememberTilt(active = showCoachmark)
 
     Box(modifier = modifier) {
-        IconButton(
-            onClick = onClick,
+        Box(
             modifier = Modifier
                 .size(52.dp)
-                .scale(pulse)
-                .graphicsLayer { rotationZ = tilt },
-            colors = IconButtonDefaults.iconButtonColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            ),
+                .graphicsLayer {
+                    scaleX = pulse
+                    scaleY = pulse
+                    rotationZ = tilt
+                }
+                .clip(buttonShape)
+                .background(colors.surfaceContainerHigh)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(
+            KomiIcon(
                 imageVector = Icons.Default.Search,
                 contentDescription = stringResource(Res.string.apk_inspect_button_label),
-                tint = MaterialTheme.colorScheme.primary,
+                tint = colors.primary,
                 modifier = Modifier.size(22.dp),
             )
         }
@@ -120,9 +112,10 @@ private fun rememberTilt(active: Boolean) =
 
 @Composable
 private fun Coachmark(onDismiss: () -> Unit) {
+    val colors = LocalPersonality.current.colors
     Popup(
         alignment = Alignment.TopEnd,
-        // Render above the button. Negative Y offset moves the popup up.
+
         offset = androidx.compose.ui.unit.IntOffset(x = 0, y = -260),
         properties = PopupProperties(
             focusable = false,
@@ -132,64 +125,64 @@ private fun Coachmark(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
     ) {
         Column(horizontalAlignment = Alignment.End) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primary,
-                shadowElevation = 6.dp,
-                modifier = Modifier.width(260.dp),
+            Box(
+                modifier = Modifier
+                    .width(260.dp)
+                    .clip(RoundedCornerShape(LocalPersonality.current.shape.corner))
+                    .background(colors.primary),
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
+                        KomiIcon(
                             imageVector = Icons.Default.Search,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = colors.onPrimary,
                             modifier = Modifier.size(16.dp),
                         )
-                        Text(
+                        KomiText(
                             text = stringResource(Res.string.apk_inspect_coachmark_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            fontWeight = FontWeight.Bold,
+                            role = KomiTextRole.Title,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp,
+                            color = colors.onPrimary,
+                            uppercase = false,
                         )
                     }
-                    Text(
+                    KomiText(
                         text = stringResource(Res.string.apk_inspect_coachmark_body),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f),
+                        role = KomiTextRole.Body,
+                        fontSize = 13.sp,
+                        color = colors.onPrimary.copy(alpha = 0.9f),
                     )
                     Row(
-                        modifier = Modifier.padding(top = 4.dp).fillMaxWidthOnly(),
+                        modifier = Modifier.padding(top = 2.dp).fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        TextButton(onClick = onDismiss) {
-                            Text(
-                                text = stringResource(Res.string.apk_inspect_coachmark_dismiss),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                        KomiButton(
+                            onClick = onDismiss,
+                            label = stringResource(Res.string.apk_inspect_coachmark_dismiss),
+                            variant = KomiButtonVariant.Text,
+                            size = KomiButtonSize.Sm,
+                        )
                     }
                 }
             }
-            // Triangle arrow pointing down at the icon button.
+
             Box(
                 modifier = Modifier
                     .padding(end = 24.dp)
                     .size(width = 16.dp, height = 8.dp)
-                    .arrowDown(MaterialTheme.colorScheme.primary),
+                    .arrowDown(colors.primary),
             )
         }
     }
 }
-
-private fun Modifier.fillMaxWidthOnly(): Modifier = this.fillMaxWidth()
 
 private fun Modifier.arrowDown(color: androidx.compose.ui.graphics.Color): Modifier =
     this.fillMaxSize().background(

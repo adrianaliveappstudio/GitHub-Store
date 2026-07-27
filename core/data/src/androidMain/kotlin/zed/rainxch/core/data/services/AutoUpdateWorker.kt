@@ -24,22 +24,14 @@ import zed.rainxch.core.data.services.root.RootServiceManager
 import zed.rainxch.core.data.services.root.model.RootStatus
 import zed.rainxch.core.data.services.shizuku.ShizukuServiceManager
 import zed.rainxch.core.data.services.shizuku.model.ShizukuStatus
-import zed.rainxch.core.domain.model.InstalledApp
-import zed.rainxch.core.domain.model.InstallerType
+import zed.rainxch.core.domain.model.installation.InstalledApp
+import zed.rainxch.core.domain.model.installation.InstallerType
 import zed.rainxch.core.domain.network.Downloader
 import zed.rainxch.core.domain.repository.InstalledAppsRepository
 import zed.rainxch.core.domain.repository.TweaksRepository
 import zed.rainxch.core.domain.system.Installer
 import zed.rainxch.core.domain.system.SystemInstallSerializer
 
-/**
- * Background worker that automatically downloads and silently installs
- * available updates via Shizuku.
- *
- * Only runs when auto-update is enabled AND Shizuku installer is selected and READY.
- * Falls back gracefully: if Shizuku becomes unavailable mid-update, remaining apps
- * are skipped and a notification is shown for manual update.
- */
 class AutoUpdateWorker(
     context: Context,
     params: WorkerParameters,
@@ -165,7 +157,7 @@ class AutoUpdateWorker(
         }
 
         Logger.d { "AutoUpdateWorker: Downloading $assetName for ${app.appName}" }
-        downloader.download(assetUrl, assetName).collect { /* consume flow to completion */ }
+        downloader.download(assetUrl, assetName).collect {   }
 
         val filePath =
             downloader.getDownloadedFilePath(assetName)
@@ -174,7 +166,6 @@ class AutoUpdateWorker(
         val apkInfo =
             installer.getApkInfoExtractor().extractPackageInfo(filePath)
 
-        // Validate package name matches (only when extraction succeeded)
         if (apkInfo != null && apkInfo.packageName != app.packageName) {
             Logger.e {
                 "AutoUpdateWorker: Package name mismatch for ${app.appName}! " +
@@ -243,7 +234,7 @@ class AutoUpdateWorker(
             NotificationCompat
                 .Builder(applicationContext, UPDATE_SERVICE_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("GitHub Store")
+                .setContentTitle("Komi Store")
                 .setContentText(message)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)

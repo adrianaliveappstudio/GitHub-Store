@@ -1,36 +1,51 @@
 package zed.rainxch.details.presentation.components.sections
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Update
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import kotlinx.collections.immutable.toImmutableList
 import org.jetbrains.compose.resources.stringResource
+import zed.rainxch.core.presentation.components.icon.KomiIcon
+import zed.rainxch.core.presentation.components.surfaces.KomiSurface
+import zed.rainxch.core.presentation.components.surfaces.KomiSurfaceElevation
+import zed.rainxch.core.presentation.components.text.KomiText
+import zed.rainxch.core.presentation.components.text.KomiTextRole
+import zed.rainxch.core.presentation.locals.LocalPersonality
 import zed.rainxch.details.presentation.DetailsAction
 import zed.rainxch.details.presentation.DetailsState
 import zed.rainxch.details.presentation.components.AppHeader
+import zed.rainxch.details.presentation.components.LinkedRepoBanner
 import zed.rainxch.details.presentation.components.ReleaseAssetsPicker
 import zed.rainxch.details.presentation.components.ReleasesStatus
 import zed.rainxch.details.presentation.components.ReleasesStatusCard
-import zed.rainxch.core.domain.model.isReallyInstalled
-import zed.rainxch.details.presentation.components.ApkInspectSheet
+import zed.rainxch.core.domain.model.installation.InstallSource
+import zed.rainxch.core.domain.model.installation.isReallyInstalled
+import zed.rainxch.core.domain.utils.AssetVariant
+import zed.rainxch.core.domain.utils.assetPlatformOf
 import zed.rainxch.details.presentation.components.InspectApkButton
 import zed.rainxch.details.presentation.components.SmartInstallButton
 import zed.rainxch.details.presentation.components.VersionPicker
@@ -50,29 +65,43 @@ fun LazyListScope.header(
 ) {
     item {
         if (state.repository != null) {
-            AppHeader(
-                author = state.userProfile,
-                release = state.selectedRelease,
-                repository = state.repository,
-                installedApp = state.installedApp,
-                downloadStage = state.downloadStage,
-                downloadProgress = state.downloadProgressPercent,
-                isCurrentUserOwner = state.isCurrentUserOwner,
-                onPlatformClick = { platform ->
-                    onAction(DetailsAction.OnPlatformChipClick(platform))
-                },
+            SelectionContainer {
+                AppHeader(
+                    author = state.userProfile,
+                    release = state.selectedRelease,
+                    repository = state.repository,
+                    installedApp = state.installedApp,
+                    downloadStage = state.downloadStage,
+                    downloadProgress = state.downloadProgressPercent,
+                    isCurrentUserOwner = state.isCurrentUserOwner,
+                    onPlatformClick = { platform ->
+                        onAction(DetailsAction.OnPlatformChipClick(platform))
+                    },
+                    onOwnerClick = {
+                        onAction(
+                            DetailsAction.OpenDeveloperProfile(
+                                state.repository.owner.login,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    val installedApp = state.installedApp
+    val repository = state.repository
+    if (installedApp?.installSource == InstallSource.MANUAL && repository != null) {
+        item {
+            LinkedRepoBanner(
+                owner = repository.owner.login,
+                repo = repository.name,
+                onUnlink = { onAction(DetailsAction.OnUnlinkExternalApp) },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
 
-    // Status card replaces the pickers + install button in three cases:
-    //   1. releases fetch failed — show error + Retry
-    //   2. retry in flight — show spinner
-    //   3. repo truly has no releases — show "no releases published" empty state
-    // Initial page load (isLoading) is intentionally excluded — the top-level
-    // loading spinner covers it, no need to double up. Same for repository
-    // not loaded yet: the release-specific states only make sense once we
-    // know the repo exists (matches the VM's retryReleases() guard).
     val releasesStatus: ReleasesStatus? =
         when {
             state.repository == null -> null
@@ -91,7 +120,7 @@ fun LazyListScope.header(
             )
         }
     } else {
-        // versions type list
+
         if (state.allReleases.isNotEmpty()) {
             item {
                 VersionTypePicker(
@@ -102,7 +131,6 @@ fun LazyListScope.header(
             }
         }
 
-        // version and installable release
         if (state.allReleases.isNotEmpty() || state.installableAssets.isNotEmpty()) {
             item {
                 Row(
@@ -110,24 +138,27 @@ fun LazyListScope.header(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Memoize the platform-classifiable subset of release
-                    // assets so each Header recompose (scroll, animation,
-                    // unrelated state change) doesn't re-run the filter.
-                    val crossPlatformAssets =
-                        androidx.compose.runtime.remember(state.selectedRelease) {
-                            state.selectedRelease
-                                ?.assets
-                                ?.filter {
-                                    zed.rainxch.core.domain.util
-                                        .assetPlatformOf(it.name) != null
-                                }
-                                .orEmpty()
+
+                    val crossPlatformAssets = remember(state.selectedRelease) {
+                        state.selectedRelease
+                            ?.assets
+                            ?.filter {
+                                assetPlatformOf(it.name) != null
+                            }
+                            .orEmpty()
+                    }.toImmutableList()
+
+                    val pinnedVariantLabel =
+                        state.installedApp?.preferredAssetVariant?.let { stored ->
+                            state.primaryAsset?.name?.let { name ->
+                                AssetVariant.extract(name)?.takeIf { it.isNotBlank() }
+                            } ?: stored
                         }
                     ReleaseAssetsPicker(
                         assetsList = state.installableAssets,
                         selectedAsset = state.primaryAsset,
                         isPickerVisible = state.isReleaseSelectorVisible,
-                        pinnedVariant = state.installedApp?.preferredAssetVariant,
+                        pinnedVariant = pinnedVariantLabel,
                         showAllPlatforms = state.showAllPlatforms,
                         crossPlatformAssets = crossPlatformAssets,
                         onAction = onAction,
@@ -145,23 +176,15 @@ fun LazyListScope.header(
         }
 
         item {
-            // Inspect button only surfaces once the package is genuinely
-            // installed on device (`isReallyInstalled()` filters out
-            // pending-install rows whose `installedApp` is non-null but
-            // the system hasn't confirmed the install). This avoids
-            // popping the icon in at the exact frame the system install
-            // prompt appears, which is the user's peak-attention moment.
             val canInspectApk = state.installedApp?.isReallyInstalled() == true
-            // Even when visible, the coachmark animation only fires
-            // during a calm moment — never while a download or install
-            // is mid-flight, never with the inspect sheet already open.
+
             val coachmarkActive =
                 state.isApkInspectCoachmarkPending &&
-                    canInspectApk &&
-                    !state.isDownloading &&
-                    !state.isInstalling &&
-                    state.downloadStage == DownloadStage.IDLE &&
-                    !state.isApkInspectSheetVisible
+                        canInspectApk &&
+                        !state.isDownloading &&
+                        !state.isInstalling &&
+                        state.downloadStage == DownloadStage.IDLE &&
+                        !state.isApkInspectSheetVisible
             Box(
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -190,99 +213,81 @@ fun LazyListScope.header(
                     }
                 }
 
-            DropdownMenu(
-                expanded = state.isInstallDropdownExpanded,
-                onDismissRequest = {
-                    onAction(DetailsAction.OnToggleInstallDropdown)
-                },
-                offset = DpOffset(x = 0.dp, y = 20.dp),
-            ) {
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(
-                                text = stringResource(Res.string.open_in_obtainium),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = stringResource(Res.string.obtainium_description),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                if (state.isInstallDropdownExpanded) {
+                    val density = LocalDensity.current
+                    Popup(
+                        alignment = Alignment.TopStart,
+                        offset = with(density) { IntOffset(0, 20.dp.roundToPx()) },
+                        onDismissRequest = { onAction(DetailsAction.OnToggleInstallDropdown) },
+                        properties = PopupProperties(focusable = true),
+                    ) {
+                        KomiSurface(elevation = KomiSurfaceElevation.Modal) {
+                            Column(modifier = Modifier.width(300.dp)) {
+                                InstallOptionItem(
+                                    title = stringResource(Res.string.open_in_obtainium),
+                                    subtitle = stringResource(Res.string.obtainium_description),
+                                    icon = Icons.Default.Update,
+                                    onClick = { onAction(DetailsAction.OpenInObtainium) },
+                                )
+                                InstallOptionItem(
+                                    title = stringResource(Res.string.inspect_with_appmanager),
+                                    subtitle = stringResource(Res.string.appmanager_description),
+                                    icon = Icons.Default.Security,
+                                    onClick = { onAction(DetailsAction.OpenInAppManager) },
+                                )
+                                InstallOptionItem(
+                                    title = stringResource(Res.string.open_with_external_installer),
+                                    subtitle = stringResource(Res.string.external_installer_description),
+                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                    onClick = { onAction(DetailsAction.InstallWithExternalApp) },
+                                )
+                            }
                         }
-                    },
-                    onClick = {
-                        onAction(DetailsAction.OpenInObtainium)
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Update,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    },
-                )
-
-                Spacer(Modifier.height(8.dp))
-
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(
-                                text = stringResource(Res.string.inspect_with_appmanager),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = stringResource(Res.string.appmanager_description),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    onClick = {
-                        onAction(DetailsAction.OpenInAppManager)
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Security,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    },
-                )
-
-                Spacer(Modifier.height(8.dp))
-
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(
-                                text = stringResource(Res.string.open_with_external_installer),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = stringResource(Res.string.external_installer_description),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    onClick = {
-                        onAction(DetailsAction.InstallWithExternalApp)
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    },
-                )
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun InstallOptionItem(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    val colors = LocalPersonality.current.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        KomiIcon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = colors.onSurface,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            KomiText(
+                text = title,
+                role = KomiTextRole.Body,
+                color = colors.onSurface,
+                uppercase = false,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.W600,
+            )
+            KomiText(
+                text = subtitle,
+                role = KomiTextRole.Body,
+                color = colors.onSurfaceVariant,
+                uppercase = false,
+                fontSize = 12.sp,
+            )
+        }
     }
 }

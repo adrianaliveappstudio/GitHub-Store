@@ -46,22 +46,21 @@ import zed.rainxch.core.domain.system.InstallerStatusProvider
 import zed.rainxch.core.domain.system.PackageMonitor
 import zed.rainxch.core.domain.system.PendingInstallNotifier
 import zed.rainxch.core.domain.system.UpdateScheduleManager
-import zed.rainxch.core.domain.utils.AppLauncher
-import zed.rainxch.core.domain.utils.BrowserHelper
-import zed.rainxch.core.domain.utils.ClipboardHelper
-import zed.rainxch.core.domain.utils.ShareManager
+import zed.rainxch.core.domain.helpers.AppLauncher
+import zed.rainxch.core.domain.helpers.BrowserHelper
+import zed.rainxch.core.domain.helpers.ClipboardHelper
+import zed.rainxch.core.domain.helpers.ShareManager
 
 actual val corePlatformModule =
     module {
-        // Core
 
         single<Downloader> {
             AndroidDownloader(
                 files = get(),
+                tokenStore = get(),
             )
         }
 
-        // AndroidInstaller — registered by class so the wrapper can inject it
         single {
             AndroidInstaller(
                 context = get(),
@@ -69,30 +68,25 @@ actual val corePlatformModule =
             )
         }
 
-        // ShizukuServiceManager — manages Shizuku lifecycle, permissions, service binding
         single {
             ShizukuServiceManager(
                 context = androidContext(),
             ).also { it.initialize() }
         }
 
-        // DhizukuServiceManager — manages Dhizuku lifecycle, permissions, service binding
         single {
             DhizukuServiceManager(
                 context = androidContext(),
             ).also { it.initialize() }
         }
 
-        // RootServiceManager — detects Magisk/KernelSU/APatch su binaries, probes
-        // for grant status, executes silent installs via `pm install` over `su`.
         single {
             RootServiceManager(
+                context = androidContext(),
                 scope = get<CoroutineScope>(),
             ).also { it.initialize() }
         }
 
-        // Installer — SilentInstallerDispatcher routes through the user's selected
-        // silent backend (Shizuku, Dhizuku, Root) or falls back to the standard installer.
         single<Installer> {
             SilentInstallerDispatcher(
                 androidContext = androidContext(),
@@ -107,7 +101,6 @@ actual val corePlatformModule =
             }
         }
 
-        // InstallerStatusProvider — exposes Shizuku, Dhizuku, and Root availability to UI
         single<InstallerStatusProvider> {
             AndroidInstallerStatusProvider(
                 shizukuServiceManager = get(),
@@ -169,8 +162,6 @@ actual val corePlatformModule =
             AndroidLocalizationManager()
         }
 
-        // Locals
-
         single<AppDatabase> {
             initDatabase(androidContext())
         }
@@ -183,7 +174,26 @@ actual val corePlatformModule =
             createAnnouncementsDataStore(androidContext())
         }
 
-        // Utils
+        single<eu.anifantakis.lib.ksafe.KSafe>(qualifier = org.koin.core.qualifier.named("tokens")) {
+            eu.anifantakis.lib.ksafe.KSafe(
+                context = androidContext(),
+                fileName = "ghs_tokens",
+            )
+        }
+
+        single<eu.anifantakis.lib.ksafe.KSafe>(qualifier = org.koin.core.qualifier.named("prefs")) {
+            eu.anifantakis.lib.ksafe.KSafe(
+                context = androidContext(),
+                fileName = "ghs_prefs",
+            )
+        }
+
+        single<eu.anifantakis.lib.ksafe.KSafe>(qualifier = org.koin.core.qualifier.named("announcements_cache")) {
+            eu.anifantakis.lib.ksafe.KSafe(
+                context = androidContext(),
+                fileName = "ghs_announcements",
+            )
+        }
 
         single<BrowserHelper> {
             AndroidBrowserHelper(androidContext())

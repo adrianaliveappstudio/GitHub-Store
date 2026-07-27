@@ -44,4 +44,6 @@ sealed interface ExternalImportAction {
     data object OnAutoSummaryUndoAll : ExternalImportAction
 
     data object OnAddManually : ExternalImportAction
+
+    data object OnSkipLongScan : ExternalImportAction
 }

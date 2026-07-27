@@ -14,11 +14,10 @@ import zed.rainxch.core.data.services.root.RootServiceManager
 import zed.rainxch.core.data.services.root.model.RootStatus
 import zed.rainxch.core.data.services.shizuku.ShizukuServiceManager
 import zed.rainxch.core.data.services.shizuku.model.ShizukuStatus
-import kotlinx.coroutines.flow.first
-import zed.rainxch.core.domain.model.GithubAsset
-import zed.rainxch.core.domain.model.InstallerAttribution
-import zed.rainxch.core.domain.model.InstallerType
-import zed.rainxch.core.domain.model.SystemArchitecture
+import zed.rainxch.core.domain.model.account.github.GithubAsset
+import zed.rainxch.core.domain.model.installation.InstallerAttribution
+import zed.rainxch.core.domain.model.installation.InstallerType
+import zed.rainxch.core.domain.model.system.SystemArchitecture
 import zed.rainxch.core.domain.repository.TweaksRepository
 import zed.rainxch.core.domain.system.InstallOutcome
 import zed.rainxch.core.domain.system.Installer
@@ -141,11 +140,7 @@ class SilentInstallerDispatcher(
                 withContext(Dispatchers.IO) {
                     runInstall(file, backend, installerAttribution, expectedPkg, expectedVc)
                 }
-            // Android 14+ may reject a session that carries a non-matching
-            // installerPackageName with STATUS_PENDING_USER_ACTION even when
-            // USER_ACTION_NOT_REQUIRED is set (update-ownership enforcement).
-            // Retry once without attribution — the install stays silent, the
-            // app just loses its "installed by Play Store / F-Droid" label.
+
             val resolved =
                 if (
                     backend == Backend.DHIZUKU &&
@@ -197,14 +192,10 @@ class SilentInstallerDispatcher(
                     service.installPackage(pfd, file.length(), expectedPkg, expectedVc, installerAttribution)
                 }
             Backend.ROOT ->
-                // Root path streams the APK directly into `pm install`'s
-                // stdin from the app's own process, so no ParcelFileDescriptor
-                // dance is needed — the file lives on app-private storage and
-                // we read it back via the standard FileInputStream.
+
                 rootServiceManager.installPackage(file, installerAttribution)
             Backend.DEFAULT -> null
         }
-
 
     private fun readApkIdentity(filePath: String): Pair<String?, Long> {
         val info = try {
@@ -256,13 +247,7 @@ class SilentInstallerDispatcher(
             if (dhizukuServiceManager.status.value == DhizukuStatus.READY) Backend.DHIZUKU else Backend.DEFAULT
         }
         InstallerType.ROOT -> {
-            // Root grants are sticky once accepted by Magisk/KernelSU/APatch,
-            // so a READY cached status is trustworthy on the hot path. When
-            // the user is still on PERMISSION_NEEDED, re-probe (async) so a
-            // fresh grant since app start can flip the status without forcing
-            // them back to Tweaks. The probe shells out and is slow; gating
-            // it on `!= READY` keeps install latency unaffected once root has
-            // been granted once.
+
             if (rootServiceManager.status.value != RootStatus.READY) {
                 rootServiceManager.refreshStatus()
             }

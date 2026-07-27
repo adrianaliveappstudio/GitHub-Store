@@ -26,10 +26,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.android.ext.android.inject
 import zed.rainxch.core.data.services.LocalizationManager
 import zed.rainxch.core.data.utils.AndroidShareManager
+import zed.rainxch.core.domain.helpers.ShareManager
 import zed.rainxch.core.domain.repository.TweaksRepository
 import zed.rainxch.core.domain.use_cases.SyncInstalledAppsUseCase
-import zed.rainxch.core.domain.utils.ShareManager
 import zed.rainxch.githubstore.app.deeplink.DeepLinkParser
+import zed.rainxch.githubstore.utils.updateSystemBars
+import kotlin.time.Duration.Companion.milliseconds
 
 private const val LANGUAGE_PREF_READ_TIMEOUT_MS = 2000L
 
@@ -45,19 +47,12 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         enableEdgeToEdge()
 
-        // Register activity result launcher for file picker (must be before STARTED)
         (shareManager as? AndroidShareManager)?.registerActivityResultLauncher(this)
 
-        // Apply the persisted language override BEFORE Compose kicks off
-        // so the very first frame resolves strings against the user's
-        // choice. `runBlocking` is acceptable here — DataStore reads are
-        // cheap and we only block once per Activity creation (including
-        // the post-language-swap recreate() path below). Without this,
-        // recreate() would briefly flash the old locale before settling.
         runBlocking {
             val tag =
                 try {
-                    withTimeoutOrNull(LANGUAGE_PREF_READ_TIMEOUT_MS) {
+                    withTimeoutOrNull(LANGUAGE_PREF_READ_TIMEOUT_MS.milliseconds) {
                         tweaksRepository.getAppLanguage().first()
                     }
                 } catch (_: Exception) {
@@ -70,15 +65,6 @@ class MainActivity : ComponentActivity() {
 
         handleIncomingIntent(intent)
 
-        // Watch for runtime language changes from the Tweaks picker.
-        // Drop the initial emission (already applied above) and
-        // recreate() on any subsequent change — Android preserves
-        // `rememberSaveable` / ViewModel state through recreate, so
-        // scroll offsets, nav stack, and form fields all survive while
-        // every string re-resolves against the new locale. `key()` in
-        // the composition can't pull off the same trick: it changes
-        // the composite-key hash under it, which breaks
-        // `rememberSaveable` lookups and snaps LazyColumns back to 0.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 tweaksRepository
@@ -97,13 +83,20 @@ class MainActivity : ComponentActivity() {
                     Consumer<Intent> { newIntent ->
                         handleIncomingIntent(newIntent)
                     }
+
                 addOnNewIntentListener(listener)
+
                 onDispose {
                     removeOnNewIntentListener(listener)
                 }
             }
 
-            App(deepLinkUri = deepLinkUri)
+            App(
+                deepLinkUri = deepLinkUri,
+                onResolvedDarkTheme = { isDarkTheme ->
+                    this@MainActivity.updateSystemBars(isDarkTheme)
+                },
+            )
         }
     }
 
@@ -111,7 +104,9 @@ class MainActivity : ComponentActivity() {
         super.onRestart()
         appScope.launch {
             runCatching { syncInstalledAppsUseCase() }
-                .onFailure { Logger.w(it) { "onRestart sync failed" } }
+                .onFailure {
+                    Logger.w(it) { "onRestart sync failed" }
+                }
         }
     }
 

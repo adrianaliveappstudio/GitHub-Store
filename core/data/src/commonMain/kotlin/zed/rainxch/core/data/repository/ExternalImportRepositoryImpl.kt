@@ -5,7 +5,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import co.touchlab.kermit.Logger
+import eu.anifantakis.lib.ksafe.KSafe
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -14,17 +18,16 @@ import kotlinx.coroutines.flow.update
 import kotlin.time.Clock
 import zed.rainxch.core.data.dto.ExternalMatchRequest
 import zed.rainxch.core.data.local.db.dao.ExternalLinkDao
+import zed.rainxch.core.data.local.db.dao.InstalledAppDao
 import zed.rainxch.core.data.local.db.dao.SigningFingerprintDao
 import zed.rainxch.core.data.local.db.entities.ExternalLinkEntity
 import zed.rainxch.core.data.local.db.entities.SigningFingerprintEntity
 import zed.rainxch.core.data.mappers.toRepoMatchResults
 import zed.rainxch.core.data.mappers.toRequestItem
 import zed.rainxch.core.data.network.BackendApiClient
-import zed.rainxch.core.data.network.BackendException
 import zed.rainxch.core.data.network.ExternalMatchApi
-import zed.rainxch.core.data.network.RateLimitedException
+import zed.rainxch.core.data.network.ForgejoClientRegistry
 import zed.rainxch.core.domain.repository.ExternalImportRepository
-import zed.rainxch.core.domain.repository.TelemetryRepository
 import zed.rainxch.core.domain.system.ExternalAppCandidate
 import zed.rainxch.core.domain.system.ExternalAppScanner
 import zed.rainxch.core.domain.system.ExternalDecisionSnapshot
@@ -33,22 +36,26 @@ import zed.rainxch.core.domain.system.RepoMatchResult
 import zed.rainxch.core.domain.system.RepoMatchSource
 import zed.rainxch.core.domain.system.RepoMatchSuggestion
 import zed.rainxch.core.domain.system.ScanResult
+import zed.rainxch.core.data.secure.safeGet
+import zed.rainxch.core.data.secure.safePut
+import zed.rainxch.core.domain.repository.StarredRepository
+import zed.rainxch.core.domain.repository.TweaksRepository
+import zed.rainxch.core.domain.system.InstallerKind
 
 class ExternalImportRepositoryImpl(
     private val scanner: ExternalAppScanner,
     private val externalLinkDao: ExternalLinkDao,
+    private val installedAppDao: InstalledAppDao,
     private val signingFingerprintDao: SigningFingerprintDao,
-    private val preferences: DataStore<Preferences>,
+    private val ksafe: KSafe,
+    private val legacyDataStore: DataStore<Preferences>,
     private val externalMatchApi: ExternalMatchApi,
     private val backendClient: BackendApiClient,
-    private val telemetry: TelemetryRepository,
+    private val forgejoClientRegistry: ForgejoClientRegistry,
+    private val tweaksRepository: TweaksRepository,
+    private val starredRepository: StarredRepository,
 ) : ExternalImportRepository {
-    // Snapshot cache survives only for the lifetime of the process. Decisions
-    // (linked / skipped / never-ask) are persisted in `external_links`; the
-    // raw candidate metadata (label, fingerprint, hint) is regenerated on the
-    // next scan rather than persisted to keep the schema small.
     private val candidateSnapshot = MutableStateFlow<Map<String, ExternalAppCandidate>>(emptyMap())
-
 
     override fun pendingCandidatesFlow(): Flow<List<ExternalAppCandidate>> =
         combine(
@@ -62,12 +69,11 @@ class ExternalImportRepositoryImpl(
     override fun pendingCandidateCountFlow(): Flow<Int> = externalLinkDao.observePendingReviewCount()
 
     override suspend fun scheduleInitialScanIfNeeded() {
-        val firstLaunch = preferences.data.first()[INITIAL_SCAN_COMPLETED_AT_KEY] == null
+        migrateLegacyInitialScanFlag()
+        val firstLaunch = runCatching {
+            ksafe.safeGet<Long?>(K_INITIAL_SCAN_AT, null)
+        }.getOrNull() == null
         runCatching {
-            if (firstLaunch) {
-                runCatching { telemetry.importScanStarted(trigger = "first_launch") }
-                    .onFailure { Logger.d { "telemetry importScanStarted failed: ${it.message}" } }
-            }
             runFullScan()
         }.onSuccess {
             if (firstLaunch) markInitialScanComplete()
@@ -80,12 +86,19 @@ class ExternalImportRepositoryImpl(
         val started = nowMillis()
         val granted = scanner.isPermissionGranted()
         val rawCandidates = scanner.snapshot()
+        // Apps already tracked by the store are not link candidates — offering them
+        // would let the user re-link an already-managed app and create a conflicting
+        // entry (GH#729). prunePendingReviewNotIn below also clears any stale rows.
+        val trackedPackages =
+            runCatching { installedAppDao.getTrackedPackageNames().toSet() }.getOrDefault(emptySet())
         val candidates =
-            if (includeUnverified) {
-                rawCandidates
-            } else {
-                rawCandidates.filter { hasPositiveEvidence(it) }
-            }
+            (
+                if (includeUnverified) {
+                    rawCandidates
+                } else {
+                    rawCandidates.filter { hasPositiveEvidence(it) }
+                }
+            ).filterNot { it.packageName in trackedPackages }
         candidateSnapshot.update { candidates.associateBy { it.packageName } }
 
         val now = nowMillis()
@@ -107,12 +120,6 @@ class ExternalImportRepositoryImpl(
             .onFailure { Logger.d { "prune pending failed: ${it.message}" } }
 
         val durationMs = nowMillis() - started
-        runCatching {
-            telemetry.importScanCompleted(
-                candidateCountBucket = bucketCandidateCount(candidates.size),
-                durationMsBucket = bucketDurationMs(durationMs),
-            )
-        }.onFailure { Logger.d { "telemetry importScanCompleted failed: ${it.message}" } }
 
         return ScanResult(
             totalCandidates = candidates.size,
@@ -131,13 +138,19 @@ class ExternalImportRepositoryImpl(
         var newCandidates = 0
         var pendingReview = 0
         val deltaCandidates = mutableListOf<ExternalAppCandidate>()
+        val trackedPackages =
+            runCatching { installedAppDao.getTrackedPackageNames().toSet() }.getOrDefault(emptySet())
 
         changedPackageNames.forEach { pkg ->
             val rawCandidate = scanner.snapshotSingle(pkg)
             val existing = externalLinkDao.get(pkg)
 
+            if (pkg in trackedPackages) {
+                if (existing != null) externalLinkDao.deleteByPackageName(pkg)
+                return@forEach
+            }
+
             if (rawCandidate == null) {
-                // Package is genuinely gone (uninstalled). Hard-delete the row.
                 if (existing != null) {
                     externalLinkDao.deleteByPackageName(pkg)
                 }
@@ -145,21 +158,14 @@ class ExternalImportRepositoryImpl(
             }
 
             if (!hasPositiveEvidence(rawCandidate)) {
-                // Package exists but currently has no positive evidence. Only
-                // drop PENDING_REVIEW rows here — preserved decisions
-                // (MATCHED / NEVER_ASK / SKIPPED) must survive a transient
-                // evidence miss (e.g., F-Droid seed not yet synced, manifest
-                // hint changed across reinstall). Deleting them on a single
-                // transient miss would silently wipe the user's decisions.
                 if (existing?.state == ExternalLinkState.PENDING_REVIEW.name) {
                     externalLinkDao.deleteByPackageName(pkg)
                 }
                 return@forEach
             }
 
-            val candidate = rawCandidate
-            deltaCandidates += candidate
-            val updated = mergeCandidate(existing, candidate, now)
+            deltaCandidates += rawCandidate
+            val updated = mergeCandidate(existing, rawCandidate, now)
             if (existing == null) newCandidates++
             if (updated.state == ExternalLinkState.PENDING_REVIEW.name) pendingReview++
             externalLinkDao.upsert(updated)
@@ -186,9 +192,6 @@ class ExternalImportRepositoryImpl(
     override suspend fun resolveMatches(candidates: List<ExternalAppCandidate>): List<RepoMatchResult> {
         if (candidates.isEmpty()) return emptyList()
 
-        // Strategy 3: signing-fingerprint lookup against the local seed
-        // table. Hits are the strongest non-manifest signal we have —
-        // signature equality is cryptographic, no string fuzzing.
         val fingerprintHits = mutableMapOf<String, RepoMatchSuggestion>()
         candidates.forEach { candidate ->
             val fp = candidate.signingFingerprint ?: return@forEach
@@ -220,16 +223,89 @@ class ExternalImportRepositoryImpl(
                     }
                 }.onFailure { error ->
                     Logger.w(error) { "external-match batch failed; continuing" }
-                    runCatching {
-                        telemetry.externalMatchApiFailure(
-                            statusCodeBucket = bucketApiFailure(error),
-                            retried = false,
-                        )
-                    }.onFailure { Logger.d { "telemetry externalMatchApiFailure failed: ${it.message}" } }
                 }
         }
 
-        return candidates.map { candidate ->
+        val forgejoHits = mutableMapOf<String, MutableList<RepoMatchSuggestion>>()
+        val forgejoHostList = forgejoSearchHosts()
+        val hasUserHosts = runCatching {
+            tweaksRepository.getCustomForgeHosts().first().isNotEmpty()
+        }.getOrDefault(false)
+        if (forgejoHostList.isNotEmpty()) {
+            val totalBudget = if (hasUserHosts) FORGEJO_SEARCH_CANDIDATE_BUDGET * 2 else FORGEJO_SEARCH_CANDIDATE_BUDGET
+            val eligible = candidates.asSequence()
+                .filter { candidate ->
+                    val existing = listOfNotNull(
+                        candidate.manifestHint?.confidence,
+                        fingerprintHits[candidate.packageName]?.confidence,
+                        backendResults[candidate.packageName]?.maxOfOrNull { it.confidence },
+                    ).maxOrNull() ?: 0.0
+                    existing < FORGEJO_SEARCH_SKIP_THRESHOLD
+                }
+                .mapNotNull { candidate ->
+                    val query = candidate.appLabel.trim().takeIf { it.isNotEmpty() }
+                    if (query == null) null else candidate to query
+                }
+                .take(totalBudget)
+                .toList()
+
+            data class SearchTask(
+                val packageName: String,
+                val host: String,
+                val query: String,
+            )
+            val tasks = eligible.flatMap { (candidate, query) ->
+                forgejoHostList.map { host ->
+                    SearchTask(candidate.packageName, host, query)
+                }
+            }
+            if (tasks.isNotEmpty()) {
+                val sem = kotlinx.coroutines.sync.Semaphore(FORGEJO_SEARCH_CONCURRENCY)
+                kotlinx.coroutines.coroutineScope {
+                    val deferred = tasks.map { task ->
+                        async {
+                            sem.withPermit {
+                                val hits = kotlinx.coroutines.withTimeoutOrNull(FORGEJO_SEARCH_PER_CALL_TIMEOUT_MS) {
+                                    searchForgejoHostForSuggestions(task.host, task.query)
+                                }.orEmpty()
+                                task to hits
+                            }
+                        }
+                    }
+                    deferred.awaitAll().forEach { (task, hits) ->
+                        if (hits.isNotEmpty()) {
+                            forgejoHits
+                                .getOrPut(task.packageName) { mutableListOf() }
+                                .addAll(hits)
+                        }
+                    }
+                }
+            }
+        }
+
+        fun bestConfidence(candidate: ExternalAppCandidate): Double =
+            listOfNotNull(
+                candidate.manifestHint?.confidence,
+                fingerprintHits[candidate.packageName]?.confidence,
+                backendResults[candidate.packageName]?.maxOfOrNull { it.confidence },
+                forgejoHits[candidate.packageName]?.maxOfOrNull { it.confidence },
+            ).maxOrNull() ?: 0.0
+
+        val starredEligible = candidates
+            .filter { bestConfidence(it) < FORGEJO_SEARCH_SKIP_THRESHOLD }
+            .mapTo(mutableSetOf()) { it.packageName }
+        val starred = if (starredEligible.isEmpty()) {
+            emptyList()
+        } else {
+            runCatching { starredRepository.getAllStarred().first() }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    Logger.d { "starred fetch for match failed: ${it.message}" }
+                }
+                .getOrDefault(emptyList())
+        }
+
+        val rawResults = candidates.map { candidate ->
             val suggestions = mutableListOf<RepoMatchSuggestion>()
             candidate.manifestHint?.let { hint ->
                 suggestions += RepoMatchSuggestion(
@@ -241,26 +317,127 @@ class ExternalImportRepositoryImpl(
             }
             fingerprintHits[candidate.packageName]?.let { suggestions += it }
             backendResults[candidate.packageName]?.let { suggestions += it }
-            val deduped = suggestions
-                .distinctBy { "${it.owner}/${it.repo}" }
-                .sortedByDescending { it.confidence }
-
-            // Emit one `import_match_attempted` per strategy that
-            // produced a hit for this candidate. Bucketed confidence
-            // only — never owner/repo/package name.
-            deduped.groupBy { it.source }.forEach { (source, hits) ->
-                val top = hits.maxByOrNull { it.confidence } ?: return@forEach
-                runCatching {
-                    telemetry.importMatchAttempted(
-                        strategy = source.telemetryStrategy(),
-                        confidenceBucket = bucketConfidence(top.confidence),
-                    )
-                }.onFailure { Logger.d { "telemetry importMatchAttempted failed: ${it.message}" } }
+            forgejoHits[candidate.packageName]?.let { suggestions += it }
+            if (candidate.packageName in starredEligible) {
+                suggestions += starredMatches(candidate, starred)
             }
+            // Sort before dedupe so the highest-confidence entry survives when the
+            // same repo is surfaced by more than one source (e.g. backend + starred).
+            val deduped = suggestions
+                .sortedByDescending { it.confidence }
+                .distinctBy { suggestionKey(it) }
 
             RepoMatchResult(packageName = candidate.packageName, suggestions = deduped)
         }
+
+        return dropSuggestionsWithoutReleases(rawResults)
     }
+
+    private fun suggestionKey(suggestion: RepoMatchSuggestion): String =
+        "${suggestion.sourceHost ?: "github"}|${suggestion.owner}/${suggestion.repo}"
+
+    private suspend fun dropSuggestionsWithoutReleases(
+        results: List<RepoMatchResult>,
+    ): List<RepoMatchResult> {
+        val unique = results
+            .flatMap { it.suggestions }
+            .filterNot { it.source in RELEASE_VERIFY_SKIP_SOURCES }
+            .associateBy { suggestionKey(it) }
+            .values
+        if (unique.size > RELEASE_VERIFY_BUDGET) {
+            Logger.d { "release verify budget hit: ${unique.size} repos, capping at $RELEASE_VERIFY_BUDGET" }
+        }
+        val toVerify = unique.take(RELEASE_VERIFY_BUDGET)
+        if (toVerify.isEmpty()) return results
+
+        val sem = kotlinx.coroutines.sync.Semaphore(FORGEJO_SEARCH_CONCURRENCY)
+        val verdicts = kotlinx.coroutines.coroutineScope {
+            toVerify.map { suggestion ->
+                async {
+                    sem.withPermit {
+                        val ok = kotlinx.coroutines.withTimeoutOrNull(RELEASE_VERIFY_TIMEOUT_MS) {
+                            runCatching {
+                                hasInstallableRelease(
+                                    suggestion.sourceHost,
+                                    suggestion.owner,
+                                    suggestion.repo,
+                                )
+                            }.getOrElse { if (it is CancellationException) throw it else true }
+                        } ?: true
+                        suggestionKey(suggestion) to ok
+                    }
+                }
+            }.awaitAll().toMap()
+        }
+
+        return results.map { result ->
+            result.copy(
+                suggestions = result.suggestions.filter { verdicts[suggestionKey(it)] != false },
+            )
+        }
+    }
+
+    private suspend fun hasInstallableRelease(
+        host: String?,
+        owner: String,
+        repo: String,
+    ): Boolean {
+        val releases =
+            if (host == null) {
+                backendClient.getReleases(owner, repo, perPage = RELEASE_VERIFY_PAGE_SIZE)
+            } else {
+                val client = forgejoClientRegistry.clientFor(host)
+                client.getReleases(owner, repo, perPage = RELEASE_VERIFY_PAGE_SIZE)
+            }
+        return releases.fold(
+            onSuccess = { list ->
+                list.any { release ->
+                    release.draft != true &&
+                        release.prerelease != true &&
+                        release.assets.any { it.name.endsWith(".apk", ignoreCase = true) }
+                }
+            },
+            onFailure = { true },
+        )
+    }
+
+    private fun starredMatches(
+        candidate: ExternalAppCandidate,
+        starred: List<zed.rainxch.core.domain.model.repository.StarredRepository>,
+    ): List<RepoMatchSuggestion> {
+        if (starred.isEmpty()) return emptyList()
+        val label = normalizeMatchToken(candidate.appLabel)
+        val pkgTail = normalizeMatchToken(candidate.packageName.substringAfterLast('.'))
+        val needles = listOf(label, pkgTail)
+            .filter { it.length >= MIN_MATCH_TOKEN_LEN && it !in GENERIC_MATCH_TOKENS }
+        if (needles.isEmpty()) return emptyList()
+
+        return starred.mapNotNull { repo ->
+            if (repo.latestReleaseUrl.isNullOrBlank()) return@mapNotNull null
+            val repoName = normalizeMatchToken(repo.repoName)
+            if (repoName.length < MIN_MATCH_TOKEN_LEN || repoName in GENERIC_MATCH_TOKENS) return@mapNotNull null
+            val confidence = needles.maxOf { needle ->
+                when {
+                    needle == repoName -> STARRED_EXACT_CONFIDENCE
+                    needle.contains(repoName) || repoName.contains(needle) -> STARRED_CONTAINS_CONFIDENCE
+                    else -> 0.0
+                }
+            }
+            if (confidence <= 0.0) return@mapNotNull null
+            RepoMatchSuggestion(
+                owner = repo.repoOwner,
+                repo = repo.repoName,
+                confidence = confidence,
+                source = RepoMatchSource.STARRED,
+                stars = repo.stargazersCount,
+                description = repo.repoDescription,
+                sourceHost = null,
+            )
+        }
+    }
+
+    private fun normalizeMatchToken(value: String): String =
+        value.lowercase().filter { it.isLetterOrDigit() }
 
     override suspend fun linkManually(
         packageName: String,
@@ -394,9 +571,6 @@ class ExternalImportRepositoryImpl(
                     RepoMatchSuggestion(
                         owner = item.owner.login,
                         repo = item.name,
-                        // Search is the user-driven override path. The
-                        // 0.5 confidence is a placeholder — UX is "I'll
-                        // pick this myself", not a confidence bet.
                         confidence = SEARCH_OVERRIDE_CONFIDENCE,
                         source = RepoMatchSource.SEARCH,
                         stars = item.stargazersCount,
@@ -407,7 +581,6 @@ class ExternalImportRepositoryImpl(
     }
 
     override suspend fun syncSigningFingerprintSeed() {
-        val started = nowMillis()
         var rowsAdded = 0
         try {
             val lastObservedAt = runCatching { signingFingerprintDao.lastSyncTimestamp() }
@@ -449,16 +622,6 @@ class ExternalImportRepositoryImpl(
         } catch (e: Exception) {
             Logger.w(e) { "signing-seeds sync aborted" }
         }
-        emitSeedSyncTelemetry(rowsAdded, nowMillis() - started)
-    }
-
-    private suspend fun emitSeedSyncTelemetry(rowsAdded: Int, durationMs: Long) {
-        runCatching {
-            telemetry.signingSeedSyncCompleted(
-                rowsAddedBucket = bucketSeedRowsAdded(rowsAdded),
-                durationMsBucket = bucketDurationMs(durationMs),
-            )
-        }.onFailure { Logger.d { "telemetry signingSeedSyncCompleted failed: ${it.message}" } }
     }
 
     override suspend fun pruneExpiredSkips() {
@@ -468,8 +631,19 @@ class ExternalImportRepositoryImpl(
     override suspend fun isPermissionGranted(): Boolean = scanner.isPermissionGranted()
 
     private suspend fun markInitialScanComplete() {
-        preferences.edit { prefs ->
-            prefs[INITIAL_SCAN_COMPLETED_AT_KEY] = nowMillis()
+        ksafe.safePut(K_INITIAL_SCAN_AT, nowMillis())
+    }
+
+    private suspend fun migrateLegacyInitialScanFlag() {
+        val existing = runCatching { ksafe.safeGet<Long?>(K_INITIAL_SCAN_AT, null) }.getOrNull()
+        if (existing != null) return
+        val legacyValue = runCatching {
+            legacyDataStore.data.first()[longPreferencesKey("external_import_initial_scan_at")]
+        }.getOrNull() ?: return
+        val putOk = ksafe.safePut(K_INITIAL_SCAN_AT, legacyValue)
+        if (!putOk) return
+        runCatching {
+            legacyDataStore.edit { it.remove(longPreferencesKey("external_import_initial_scan_at")) }
         }
     }
 
@@ -488,7 +662,6 @@ class ExternalImportRepositoryImpl(
         if (existing != null && shouldPreserveDecision(existing, now)) {
             return existing.copy(
                 signingFingerprint = candidate.signingFingerprint ?: existing.signingFingerprint,
-                // installerKind is authoritative per-scan from PackageManager; signingFingerprint may briefly be null on extraction failure, so we hold the previous value.
                 installerKind = candidate.installerKind.name,
             )
         }
@@ -522,68 +695,86 @@ class ExternalImportRepositoryImpl(
 
     private fun nowMillis(): Long = Clock.System.now().toEpochMilliseconds()
 
-    private fun bucketCount(n: Int): String =
-        when {
-            n <= 0 -> "0"
-            n <= 2 -> "1-2"
-            n <= 9 -> "3-9"
-            n <= 49 -> "10-49"
-            else -> "50+"
-        }
+    private suspend fun forgejoSearchHosts(): List<String> {
+        val canonical = listOf("codeberg.org", "gitea.com", "git.disroot.org")
+        val user = runCatching { tweaksRepository.getCustomForgeHosts().first() }
+            .getOrNull()
+            .orEmpty()
+        return (canonical + user).distinct().take(FORGEJO_SEARCH_MAX_HOSTS)
+    }
 
-    private fun bucketCandidateCount(n: Int): String =
-        when {
-            n <= 0 -> "0"
-            n <= 9 -> "1-9"
-            n <= 49 -> "10-49"
-            n <= 199 -> "50-199"
-            else -> "200+"
+    private suspend fun searchForgejoHostForSuggestions(
+        host: String,
+        query: String,
+    ): List<RepoMatchSuggestion> {
+        return try {
+            val client = forgejoClientRegistry.clientFor(host)
+            val response = client.searchRepositories(
+                query = query,
+                page = 1,
+                limit = FORGEJO_SEARCH_LIMIT,
+            ).getOrNull() ?: return emptyList()
+            response.data
+                .take(FORGEJO_SEARCH_LIMIT)
+                .mapIndexed { index, repo ->
+                    val confidence = FORGEJO_SEARCH_BASE_CONFIDENCE -
+                        (index * FORGEJO_SEARCH_RANK_DECAY)
+                    RepoMatchSuggestion(
+                        owner = repo.owner.login,
+                        repo = repo.name,
+                        confidence = confidence.coerceAtLeast(0.05),
+                        source = RepoMatchSource.FORGEJO_SEARCH,
+                        stars = repo.starsCount,
+                        description = repo.description,
+                        sourceHost = host,
+                    )
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.d { "Forgejo search on $host for '$query' failed: ${e.message}" }
+            emptyList()
         }
-
-    private fun bucketDurationMs(ms: Long): String =
-        when {
-            ms < 500L -> "<500"
-            ms < 2_000L -> "500-2000"
-            ms < 5_000L -> "2000-5000"
-            else -> ">5000"
-        }
-
-    private fun bucketConfidence(c: Double): String =
-        when {
-            c < 0.5 -> "<0.5"
-            c < 0.85 -> "0.5-0.85"
-            else -> ">=0.85"
-        }
-
-    private fun bucketSeedRowsAdded(n: Int): String =
-        when {
-            n <= 0 -> "0"
-            n <= 99 -> "1-99"
-            n <= 999 -> "100-999"
-            else -> "1000+"
-        }
-
-    private fun bucketApiFailure(error: Throwable): String =
-        when (error) {
-            is BackendException -> {
-                val code = error.statusCode
-                if (code in 400..499) "4xx" else "5xx"
-            }
-            is RateLimitedException -> "4xx"
-            else -> "network"
-        }
-
-    private fun RepoMatchSource.telemetryStrategy(): String =
-        when (this) {
-            RepoMatchSource.MANIFEST -> "manifest"
-            RepoMatchSource.SEARCH -> "search"
-            RepoMatchSource.FINGERPRINT -> "fingerprint"
-            RepoMatchSource.MANUAL -> "manual"
-        }
+    }
 
     companion object {
-        private val INITIAL_SCAN_COMPLETED_AT_KEY = longPreferencesKey("external_import_initial_scan_at")
+        private const val K_INITIAL_SCAN_AT = "external_import_initial_scan_at"
         private const val SKIP_TTL_MILLIS: Long = 7L * 24 * 60 * 60 * 1000
+
+        private const val FORGEJO_SEARCH_MAX_HOSTS = 5
+        private const val FORGEJO_SEARCH_LIMIT = 5
+
+        private const val FORGEJO_SEARCH_CANDIDATE_BUDGET = 12
+
+        private const val FORGEJO_SEARCH_SKIP_THRESHOLD = 0.7
+
+        private const val FORGEJO_SEARCH_CONCURRENCY = 8
+
+        private const val FORGEJO_SEARCH_PER_CALL_TIMEOUT_MS = 4_000L
+
+        private const val FORGEJO_SEARCH_BASE_CONFIDENCE = 0.55
+        private const val FORGEJO_SEARCH_RANK_DECAY = 0.08
+
+        private const val RELEASE_VERIFY_BUDGET = 60
+        private const val RELEASE_VERIFY_TIMEOUT_MS = 5_000L
+        private const val RELEASE_VERIFY_PAGE_SIZE = 10
+
+        private val RELEASE_VERIFY_SKIP_SOURCES =
+            setOf(
+                RepoMatchSource.STARRED,
+                RepoMatchSource.MANIFEST,
+                RepoMatchSource.FINGERPRINT,
+            )
+        private const val STARRED_EXACT_CONFIDENCE = 0.78
+        private const val STARRED_CONTAINS_CONFIDENCE = 0.6
+        private const val MIN_MATCH_TOKEN_LEN = 4
+
+        private val GENERIC_MATCH_TOKENS =
+            setOf(
+                "android", "application", "mobile", "client", "free", "lite",
+                "beta", "alpha", "debug", "release", "demo", "sample", "test",
+                "plus", "apps", "main", "core",
+            )
         private const val MATCH_BATCH_SIZE = 25
         private const val FINGERPRINT_CONFIDENCE = 0.92
         private const val SEARCH_OVERRIDE_CONFIDENCE = 0.5
@@ -592,12 +783,10 @@ class ExternalImportRepositoryImpl(
         private const val MAX_SEED_PAGES = 50
         private const val SEED_SOURCE_BACKEND = "backend_seed"
 
-        // Stores whose entire catalog is sourced from GitHub releases — apps installed
-        // through them are surfaced even without a manifest hint or fingerprint match.
         private val TRUSTED_GITHUB_INSTALLERS =
             setOf(
-                zed.rainxch.core.domain.system.InstallerKind.STORE_OBTAINIUM,
-                zed.rainxch.core.domain.system.InstallerKind.STORE_FDROID,
+                InstallerKind.STORE_OBTAINIUM,
+                InstallerKind.STORE_FDROID,
             )
     }
 }

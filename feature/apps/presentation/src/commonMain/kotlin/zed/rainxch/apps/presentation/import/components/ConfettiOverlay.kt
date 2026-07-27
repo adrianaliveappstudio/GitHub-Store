@@ -21,6 +21,7 @@ import androidx.compose.ui.zIndex
 import kotlin.math.min
 import kotlin.random.Random
 import zed.rainxch.apps.presentation.import.util.LocalReducedMotion
+import zed.rainxch.core.presentation.locals.LocalPersonality
 
 private data class Particle(
     val xFraction: Float,
@@ -39,19 +40,19 @@ fun ConfettiOverlay(
     val reducedMotion = LocalReducedMotion.current
     if (!enabled || reducedMotion) return
 
+    val colors = LocalPersonality.current.colors
     val palette = listOf(
-        androidx.compose.material3.MaterialTheme.colorScheme.primary,
-        androidx.compose.material3.MaterialTheme.colorScheme.secondary,
-        androidx.compose.material3.MaterialTheme.colorScheme.tertiary,
-        androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer,
-        androidx.compose.material3.MaterialTheme.colorScheme.error,
+        colors.primary,
+        colors.primary,
+        colors.primary,
+        colors.primaryContainer,
+        colors.error,
     )
 
     val particles = remember(palette) {
         val rng = Random(42)
         List(40) { index ->
-            // Use error sparingly — every 7th particle, and primary/secondary/tertiary
-            // for the rest with primaryContainer mixed in for variety.
+
             val color = when {
                 index % 7 == 6 -> palette[4]
                 index % 5 == 0 -> palette[3]
@@ -95,7 +96,7 @@ fun ConfettiOverlay(
         particles.forEach { p ->
             val x = p.xFraction * width
             val y = -40f + travel * p.fallSpeed * progress.value
-            // Stop drawing once a particle has cleared the bottom.
+
             if (y > height + p.radiusPx) return@forEach
 
             val rotation = p.rotationOffset + p.rotationSpeed * progress.value

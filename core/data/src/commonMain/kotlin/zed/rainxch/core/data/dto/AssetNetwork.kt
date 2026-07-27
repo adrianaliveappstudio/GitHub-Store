@@ -7,7 +7,8 @@ import kotlinx.serialization.Serializable
 data class AssetNetwork(
     @SerialName("id") val id: Long,
     @SerialName("name") val name: String,
-    @SerialName("content_type") val contentType: String,
+
+    @SerialName("content_type") val contentType: String? = null,
     @SerialName("size") val size: Long,
     @SerialName("browser_download_url") val downloadUrl: String,
     @SerialName("uploader") val uploader: OwnerNetwork? = null,

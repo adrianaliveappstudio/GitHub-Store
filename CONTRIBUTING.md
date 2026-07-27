@@ -1,4 +1,4 @@
-# Contributing to GitHub Store
+# Contributing to Komi Store
 
 Thanks for your interest in helping out. This document covers everything you need to ship a change — from setting up the project locally to landing a clean PR.
 
@@ -37,7 +37,7 @@ Plenty of ways to help, even without writing code:
 - **Report bugs.** Reproducible reports with logs are gold.
 - **Suggest features.** Open an issue describing the user-facing problem first; the implementation can be discussed there.
 - **Triage issues.** Reproduce open bugs, ask for missing info, label them.
-- **Write code.** Pick up a [`good first issue`](https://github.com/OpenHub-Store/GitHub-Store/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or any [`help wanted`](https://github.com/OpenHub-Store/GitHub-Store/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) issue.
+- **Write code.** Pick up a [`good first issue`](https://github.com/kurikomi-labs/komi-store/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or any [`help wanted`](https://github.com/kurikomi-labs/komi-store/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) issue.
 - **Translate strings.** See [Translations](#translations).
 - **Test pre-releases.** Watch the repo for new tags and try them out.
 
@@ -48,7 +48,7 @@ Plenty of ways to help, even without writing code:
 Two ways:
 
 - **Inside the app: `Profile → Send feedback`.** Auto-fills app version, platform, and installer. Pick the channel (email or GitHub issue) and you're done.
-- **On GitHub: [open a bug report](https://github.com/OpenHub-Store/GitHub-Store/issues/new?template=bug_report.md).** Tell us what went wrong, how to reproduce, your setup. Logs and screenshots help but aren't required.
+- **On GitHub: [open a bug report](https://github.com/kurikomi-labs/komi-store/issues/new?template=bug_report.md).** Tell us what went wrong, how to reproduce, your setup. Logs and screenshots help but aren't required.
 
 If you have logs handy, grab them from:
 
@@ -59,7 +59,7 @@ If you have logs handy, grab them from:
 
 ## Suggesting features
 
-[Open a feature request](https://github.com/OpenHub-Store/GitHub-Store/issues/new?template=feature_request.md). Lead with the **pain**, not the solution: what are you trying to do, where does the app fall short?
+[Open a feature request](https://github.com/kurikomi-labs/komi-store/issues/new?template=feature_request.md). Lead with the **pain**, not the solution: what are you trying to do, where does the app fall short?
 
 For bigger ideas (new screens, new platform, architectural shifts), open the issue first and wait for a quick discussion before writing code.
 
@@ -77,8 +77,8 @@ For bigger ideas (new screens, new platform, architectural shifts), open the iss
 ### One-time setup
 
 ```bash
-git clone https://github.com/OpenHub-Store/GitHub-Store.git
-cd GitHub-Store
+git clone https://github.com/kurikomi-labs/komi-store.git
+cd komi-store
 ```
 
 Create `local.properties` in the repo root:
@@ -123,7 +123,7 @@ The first build will pull a lot of dependencies. Subsequent builds reuse the Gra
 
 ## Project layout
 
-```
+```text
 composeApp/                          # Main app entry points + navigation
 core/
   domain/                            # Repository interfaces, models, use cases
@@ -156,6 +156,7 @@ We use Kotlin's official style (`kotlin.code.style=official`). CI lints every PR
 
 - **Clean Architecture + MVI.** Domain layer has zero framework dependencies. Data layer implements domain interfaces. Presentation layer holds ViewModels and Compose code.
 - **State / Action / Event** pattern for every screen:
+
   ```kotlin
   class XViewModel : ViewModel() {
       private val _state = MutableStateFlow(XState())
@@ -167,6 +168,7 @@ We use Kotlin's official style (`kotlin.code.style=official`). CI lints every PR
       fun onAction(action: XAction) { ... }
   }
   ```
+
 - **Sealed interfaces** for actions, events, navigation routes.
 - **Koin** for DI. Each feature module exposes a Koin module from `data/di/SharedModule.kt`. ViewModels are wired in `composeApp/.../app/di/initKoin.kt` and injected via `koinViewModel()`.
 - **Type-safe navigation** via `@Serializable` sealed interface `GithubStoreGraph`.
@@ -226,15 +228,19 @@ We use Kotlin's official style (`kotlin.code.style=official`). CI lints every PR
 
 1. **Open or claim an issue** before doing anything substantial. For tiny fixes (typos, one-liners) you can skip this step.
 2. **Branch from latest `main`:**
+
    ```bash
    git fetch origin
    git checkout -b feat/123-some-thing origin/main
    ```
+
 3. **Make the change.** Keep the PR focused; if it grows beyond one logical change, split it into a stack.
 4. **Run the local checks:**
+
    ```bash
    ./gradlew ktlintCheck build
    ```
+
    (Or the narrower module-specific tasks if you know the change is scoped.)
 5. **Push and open a PR** against `main`. Fill out the description with:
    - **What** the change does.
@@ -259,9 +265,9 @@ We use Kotlin's official style (`kotlin.code.style=official`). CI lints every PR
 
 ## Translations
 
-GitHub Store ships in 13 languages. String resources live in:
+Komi Store ships in 13 languages. String resources live in:
 
-```
+```text
 core/presentation/src/commonMain/composeResources/
   values/strings.xml             # Default (English)
   values-ar/strings-ar.xml       # Arabic
@@ -306,7 +312,7 @@ You don't normally need to touch this as a contributor; just be aware that landi
 
 ## Security disclosures
 
-**Do not open public issues for security vulnerabilities.** Use [GitHub's private vulnerability reporting](https://github.com/OpenHub-Store/GitHub-Store/security/advisories/new) or email **hello@github-store.org** with the details.
+**Do not open public issues for security vulnerabilities.** Use [GitHub's private vulnerability reporting](https://github.com/kurikomi-labs/komi-store/security/advisories/new) or email `hello@github-store.org` with the details.
 
 We treat token leaks, install-flow exploits, and signing-bypass paths as critical. Other issues we'll triage on a best-effort basis.
 
@@ -315,9 +321,9 @@ We treat token leaks, install-flow exploits, and signing-bypass paths as critica
 ## Questions
 
 - **Real-time chat:** join the [Discord server](https://discord.github-store.org) — fastest way to get a hand from maintainers and other contributors.
-- **Email:** **hello@github-store.org** for anything that doesn't fit a public channel — sponsorship, partnerships, sensitive coordination.
-- **General questions / discussion:** open a [GitHub Discussion](https://github.com/OpenHub-Store/GitHub-Store/discussions) (if enabled) or a feature-request issue.
+- **Email:** `hello@github-store.org` for anything that doesn't fit a public channel — sponsorship, partnerships, sensitive coordination.
+- **General questions / discussion:** open a [GitHub Discussion](https://github.com/kurikomi-labs/komi-store/discussions) (if enabled) or a feature-request issue.
 - **Stuck on local setup:** open a draft PR with what you have and ask for help in the description — we'd rather help you finish than have you give up silently.
 - **Sibling repos:** [backend](https://github.com/OpenHub-Store/backend) and [api](https://github.com/OpenHub-Store/api) have their own contributing notes.
 
-Thanks for making GitHub Store better.
+Thanks for making Komi Store better.

@@ -10,11 +10,13 @@ import okhttp3.Call
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import zed.rainxch.core.data.data_source.TokenStore
+import zed.rainxch.core.data.network.GithubAssetAuth
 import zed.rainxch.core.data.network.ProxyManager
 import zed.rainxch.core.data.network.resolveAndroidSystemProxy
-import zed.rainxch.core.domain.model.DownloadProgress
-import zed.rainxch.core.domain.model.ProxyConfig
-import zed.rainxch.core.domain.model.ProxyScope
+import zed.rainxch.core.domain.model.installation.DownloadProgress
+import zed.rainxch.core.domain.model.settings.ProxyConfig
+import zed.rainxch.core.domain.model.settings.ProxyScope
 import zed.rainxch.core.domain.network.Downloader
 import java.io.File
 import java.net.Authenticator
@@ -30,6 +32,7 @@ import java.util.concurrent.TimeUnit
 
 class AndroidDownloader(
     private val files: FileLocationsProvider,
+    private val tokenStore: TokenStore,
 ) : Downloader {
     private val activeDownloads = ConcurrentHashMap<String, Call>()
     private val idsByName = ConcurrentHashMap<String, MutableSet<String>>()
@@ -49,9 +52,7 @@ class AndroidDownloader(
                     }
 
                     is ProxyConfig.System -> {
-                        // ProxySelector.getDefault() does not honor Android's
-                        // per-network HTTP proxy; resolve it explicitly so
-                        // downloads also flow through the device proxy.
+
                         proxy(resolveAndroidSystemProxy())
                     }
 
@@ -92,9 +93,7 @@ class AndroidDownloader(
         suggestedFileName: String?,
         bypassMirror: Boolean,
     ): Flow<DownloadProgress> =
-        // bypassMirror is a no-op here: this downloader uses OkHttp directly,
-        // not Ktor, so it never traverses MirrorRewriteInterceptor. The caller
-        // (MultiSourceDownloader) already passes the resolved direct/mirror URL.
+
         flow {
             val client = buildClient()
 
@@ -117,17 +116,25 @@ class AndroidDownloader(
             val downloadId = UUID.randomUUID().toString()
 
             val destination = File(dir, safeName)
-            // Each attempt writes to its own temp file so MultiSourceDownloader's
-            // direct/mirror race cannot have two jobs trampling the same path
-            // (see issue: "File not ready after download" with custom mirror).
-            // Temp lives in the same dir so the final rename stays on one FS
-            // and ATOMIC_MOVE works.
+
             val tempFile = File(dir, "$safeName.part-$downloadId")
             if (tempFile.exists()) tempFile.delete()
 
             Logger.d { "Starting download: $url (id=$downloadId)" }
 
-            val request = Request.Builder().url(url).build()
+            val request =
+                Request
+                    .Builder()
+                    .url(url)
+                    .apply {
+                        val token = githubToken()
+                        if (token != null && GithubAssetAuth.isGithubHost(url)) {
+                            header("Authorization", "Bearer $token")
+                            if (GithubAssetAuth.isGithubApiHost(url)) {
+                                header("Accept", "application/octet-stream")
+                            }
+                        }
+                    }.build()
             val call = client.newCall(request)
 
             activeDownloads[downloadId] = call
@@ -173,12 +180,7 @@ class AndroidDownloader(
                     emit(DownloadProgress(finalDownloaded, total, finalPercent))
                 }
             } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                // Cancellation is the normal MultiSourceDownloader race
-                // outcome (loser racer cancelled when winner emits first
-                // progress). Don't log it as an error — that floods
-                // Logcat with confusing red lines that look like real
-                // download failures. Clean up the temp file and rethrow
-                // so structured concurrency stays correct.
+
                 tempFile.delete()
                 throw e
             } catch (e: Exception) {
@@ -194,6 +196,15 @@ class AndroidDownloader(
             }
         }.flowOn(Dispatchers.IO)
 
+    private suspend fun githubToken(): String? =
+        try {
+            tokenStore.currentToken()?.accessToken?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
     private fun moveAtomic(source: File, target: File) {
         try {
             Files.move(
@@ -203,9 +214,7 @@ class AndroidDownloader(
                 StandardCopyOption.ATOMIC_MOVE,
             )
         } catch (_: AtomicMoveNotSupportedException) {
-            // Fallback for filesystems without atomic-move support — still
-            // safer than writing directly to target because the partial bytes
-            // were never visible at `target` until this step.
+
             Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
@@ -253,9 +262,7 @@ class AndroidDownloader(
 
     override suspend fun cancelDownload(fileName: String): Boolean =
         withContext(Dispatchers.IO) {
-            // Cancel every in-flight download for this fileName — MultiSource
-            // races run direct + mirror in parallel under the same logical
-            // name, so a single-id lookup would leave one of them running.
+
             val ids = idsByName.remove(fileName)?.toList().orEmpty()
             if (ids.isEmpty()) return@withContext false
 
@@ -267,10 +274,7 @@ class AndroidDownloader(
                     cancelled = true
                 }
             }
-            // No destination delete: the flow's catch handles its own temp
-            // file. The final destination is only written via atomic-rename
-            // on success, so it's either a prior valid download (keep) or
-            // doesn't exist yet.
+
             cancelled
         }
 }

@@ -60,7 +60,7 @@ jobs:
               n=$((n+1)); echo "Retrying in ${delay}s..."; sleep $delay; delay=$((delay*2))
             done
           }
-          retry ./gradlew :composeApp:packageExe :composeApp:packageMsi
+          retry ./gradlew :composeApp:packageExe :composeApp:packageMsi :composeApp:createDistributable
         shell: bash
 
       # Flatten .exe + .msi into a single directory so the uploaded artifact
@@ -87,6 +87,33 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           compression-level: 6
+
+      # Portable build: zip the jpackage app-image (launcher + bundled JRE) so
+      # users can unzip and run GitHub-Store.exe with no installer (#700). The
+      # launcher is unsigned — it ships as its own artifact and never passes
+      # through the SignPath job, which signs only the .exe/.msi installers.
+      - name: Stage Windows portable (zip app-image)
+        shell: pwsh
+        run: |
+          $line = (Select-String -Path 'gradle/libs.versions.toml' -Pattern 'projectVersionName' | Select-Object -First 1).Line
+          $version = [regex]::Match($line, '"(.*?)"').Groups[1].Value
+          if ([string]::IsNullOrWhiteSpace($version)) { Write-Error "Could not read projectVersionName"; exit 1 }
+          $appDir = "composeApp/build/compose/binaries/main/app/Komi-Store"
+          if (-not (Test-Path $appDir)) { $appDir = "composeApp/build/compose/binaries/main/app-image/Komi-Store" }
+          if (-not (Test-Path $appDir)) { Write-Error "app-image directory not found"; exit 1 }
+          New-Item -ItemType Directory -Force -Path windows-portable | Out-Null
+          $zip = "windows-portable/Komi-Store-$version-windows-portable.zip"
+          Compress-Archive -Path $appDir -DestinationPath $zip -Force
+          Get-Item $zip | Format-List
+
+      - name: Upload Windows portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-portable
+          path: windows-portable/*
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
 
   sign-windows:
     name: Sign Windows installers (SignPath)
@@ -294,14 +321,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Find the directory containing the app launcher (bin/GitHub-Store)
+          # Find the directory containing the app launcher (bin/Komi-Store)
           APP_ROOT=""
           for candidate in \
-            composeApp/build/compose/binaries/main/app-image/GitHub-Store \
-            composeApp/build/compose/binaries/main/app/GitHub-Store \
+            composeApp/build/compose/binaries/main/app-image/Komi-Store \
+            composeApp/build/compose/binaries/main/app/Komi-Store \
             composeApp/build/compose/binaries/main/app-image \
             composeApp/build/compose/binaries/main/app; do
-            if [ -f "$candidate/bin/GitHub-Store" ]; then
+            if [ -f "$candidate/bin/Komi-Store" ]; then
               APP_ROOT="$candidate"
               echo "Found app root at: $candidate"
               break
@@ -309,8 +336,8 @@ jobs:
           done
 
           if [ -z "$APP_ROOT" ]; then
-            echo "ERROR: Could not find app launcher (bin/GitHub-Store)"
-            find composeApp/build/compose/binaries/main -type f -name "GitHub-Store" 2>/dev/null || true
+            echo "ERROR: Could not find app launcher (bin/Komi-Store)"
+            find composeApp/build/compose/binaries/main -type f -name "Komi-Store" 2>/dev/null || true
             exit 1
           fi
 
@@ -319,15 +346,31 @@ jobs:
           chmod +x appimagetool-x86_64.AppImage
 
           # Create AppDir from Compose output
-          APPDIR="GitHub-Store.AppDir"
+          APPDIR="Komi-Store.AppDir"
           mv "$APP_ROOT" "$APPDIR"
+
+          # Install the JVM-direct launcher that bypasses the jpackage native
+          # launcher (crashes in glibc setenv() on glibc >= 2.42, see GH#563).
+          cp packaging/linux/github-store-launcher.sh "$APPDIR/bin/github-store-launcher.sh"
+          chmod +x "$APPDIR/bin/github-store-launcher.sh"
+
+          # Compose strips native commands from the bundled runtime (no bin/java).
+          # The AppRun -> launcher wrapper execs "lib/runtime/bin/java", so restore
+          # that launcher from the build JDK; the runtime bundles libjli.so / libjvm.so,
+          # resolved via $ORIGIN/../lib (GH#746). This AppDir is also the source for the
+          # Arch package below, so both pick up the fix.
+          if [ ! -x "$APPDIR/lib/runtime/bin/java" ]; then
+            mkdir -p "$APPDIR/lib/runtime/bin"
+            cp "$JAVA_HOME/bin/java" "$APPDIR/lib/runtime/bin/java"
+            chmod +x "$APPDIR/lib/runtime/bin/java"
+          fi
 
           # Create AppRun entry point
           cat > "$APPDIR/AppRun" << 'EOF'
           #!/bin/bash
           SELF=$(readlink -f "$0")
           HERE=${SELF%/*}
-          exec "${HERE}/bin/GitHub-Store" "$@"
+          exec "${HERE}/bin/github-store-launcher.sh" "$@"
           EOF
           chmod +x "$APPDIR/AppRun"
 
@@ -335,18 +378,18 @@ jobs:
           cat > "$APPDIR/github-store.desktop" << 'EOF'
           [Desktop Entry]
           Type=Application
-          Name=GitHub Store
-          Exec=GitHub-Store
+          Name=Komi Store
+          Exec=komi-store
           Icon=github-store
           Categories=Development;
           Comment=Cross-platform app store for GitHub releases
           EOF
 
           # Copy icon to AppDir root (required by appimagetool)
-          cp "$APPDIR/lib/GitHub-Store.png" "$APPDIR/github-store.png"
+          cp "$APPDIR/lib/Komi-Store.png" "$APPDIR/github-store.png"
 
           # Build .AppImage
-          OUTPUT="composeApp/build/compose/binaries/main/GitHub-Store-x86_64.AppImage"
+          OUTPUT="composeApp/build/compose/binaries/main/Komi-Store-x86_64.AppImage"
           UPINFO="gh-releases-zsync|rainxchzed|Github-Store|latest|*x86_64.AppImage.zsync"
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage -u "$UPINFO" "$APPDIR" "$OUTPUT"
 
@@ -360,9 +403,10 @@ jobs:
           ls -lh "$OUTPUT" "$OUTPUT.zsync"
         shell: bash
 
-      - name: Patch deb scripts for headless/WSL compatibility
+      - name: Patch deb (headless compat + t64 deps GH#124 + native-launcher bypass GH#563)
         run: |
           set -euo pipefail
+          WRAPPER="$(pwd)/packaging/linux/github-store-launcher.sh"
           for deb in composeApp/build/compose/binaries/main/deb/*.deb; do
             [ -f "$deb" ] || continue
             echo "Patching: $deb"
@@ -376,10 +420,94 @@ jobs:
               sed -i '/xdg-desktop-menu\|xdg-icon-resource\|xdg-mime/{/|| true$/!s/$/ || true/}' "$script"
             done
 
+            # GH#124: glibc time64 ("t64") library rename. jpackage/dpkg-shlibdeps
+            # emits host-derived deps: t64 names on Ubuntu 24.04+/Debian 13, bare
+            # names on Ubuntu 22.04/Debian 12. Neither single name installs on both.
+            # Rewrite to alternative-dependency form so one .deb covers every distro.
+            control="$tmpdir/DEBIAN/control"
+            if [ -f "$control" ]; then
+              if grep -q 'libasound2t64' "$control"; then
+                sed -i 's/\blibasound2t64\b/libasound2 | libasound2t64/g' "$control"
+              elif grep -q 'libasound2' "$control"; then
+                sed -i 's/\blibasound2\b/libasound2 | libasound2t64/g' "$control"
+              fi
+              if grep -q 'libpng16-16t64' "$control"; then
+                sed -i 's/\blibpng16-16t64\b/libpng16-16 | libpng16-16t64/g' "$control"
+              elif grep -q 'libpng16-16' "$control"; then
+                sed -i 's/\blibpng16-16\b/libpng16-16 | libpng16-16t64/g' "$control"
+              fi
+              echo "Depends after t64 rewrite:"; grep -i '^Depends' "$control" || true
+            fi
+
+            # Replace the jpackage native launcher with the JVM-direct wrapper.
+            # The native launcher crashes in glibc setenv() on glibc >= 2.42
+            # before the JVM maps (GH#563). The installed .desktop Exec path is
+            # unchanged, so it transparently runs the wrapper instead.
+            launcher="$(find "$tmpdir/opt" -type f -path '*/bin/Komi-Store' 2>/dev/null | head -n1 || true)"
+            if [ -n "$launcher" ] && head -c4 "$launcher" | grep -q $'\x7fELF'; then
+              echo "Swapping native launcher: $launcher"
+              mv "$launcher" "${launcher}.bin"
+              cp "$WRAPPER" "$launcher"
+              chmod +x "$launcher"
+            else
+              echo "WARNING: native launcher not found or already a script in $deb"
+            fi
+
+            # Compose strips native commands from the bundled runtime, so it ships no
+            # bin/java. The wrapper above execs "$ROOTDIR/lib/runtime/bin/java"; restore
+            # that launcher from the build JDK (libjli.so / libjvm.so are bundled and
+            # resolve via $ORIGIN/../lib, GH#746).
+            runtime="$(find "$tmpdir/opt" -maxdepth 4 -type d -name runtime | head -n1 || true)"
+            if [ -n "$runtime" ] && [ ! -x "$runtime/bin/java" ]; then
+              mkdir -p "$runtime/bin"
+              cp "$JAVA_HOME/bin/java" "$runtime/bin/java"
+              chmod 0755 "$runtime/bin/java"
+              echo "Restored bundled java launcher at $runtime/bin/java"
+            fi
+
             dpkg-deb -b "$tmpdir" "$deb"
             rm -rf "$tmpdir"
             echo "Patched successfully: $deb"
           done
+        shell: bash
+
+      - name: Patch rpm (native-launcher bypass GH#563)
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          rpms=(composeApp/build/compose/binaries/main/rpm/*.rpm)
+          [ ${#rpms[@]} -gt 0 ] || { echo "No rpm to patch"; exit 0; }
+
+          if ! sudo apt-get install -y rpmrebuild rpm >/dev/null 2>&1; then
+            echo "::warning::could not install rpmrebuild; dropping unpatched rpm(s) to avoid shipping the GH#563 crash"
+            rm -f "${rpms[@]}"
+            exit 0
+          fi
+
+          WRAPPER="$(pwd)/packaging/linux/github-store-launcher.sh"
+          OUTDIR="$(mktemp -d)"
+          for rpm in "${rpms[@]}"; do
+            echo "Patching: $rpm"
+            # Overwrite the native launcher in-place with the JVM-direct wrapper, and
+            # restore bin/java (Compose strips native commands from the runtime, GH#746).
+            # rpmrebuild repopulates %files from the buildroot, so the new file ships.
+            if rpmrebuild --change-files="cp '$WRAPPER' ./opt/komi-store/bin/Komi-Store; chmod 0755 ./opt/komi-store/bin/Komi-Store; mkdir -p ./opt/komi-store/lib/runtime/bin; cp '$JAVA_HOME/bin/java' ./opt/komi-store/lib/runtime/bin/java; chmod 0755 ./opt/komi-store/lib/runtime/bin/java" \
+                 -p -n -d "$OUTDIR" "$rpm"; then
+              rebuilt="$(find "$OUTDIR" -name '*.rpm' -newer "$WRAPPER" | head -n1 || true)"
+              if [ -n "$rebuilt" ]; then
+                mv -f "$rebuilt" "$rpm"
+                echo "Patched successfully: $rpm"
+              else
+                echo "::warning::rpmrebuild produced no output for $rpm; dropping it to avoid shipping the GH#563 crash"
+                rm -f "$rpm"
+              fi
+            else
+              echo "::warning::rpmrebuild failed for $rpm; dropping it to avoid shipping the GH#563 crash"
+              rm -f "$rpm"
+            fi
+            rm -f "$OUTDIR"/*/*.rpm 2>/dev/null || true
+          done
+          rm -rf "$OUTDIR"
         shell: bash
 
       - name: Upload Linux installers
@@ -399,8 +527,8 @@ jobs:
         with:
           name: linux-appimage
           path: |
-            composeApp/build/compose/binaries/main/GitHub-Store-x86_64.AppImage
-            composeApp/build/compose/binaries/main/GitHub-Store-x86_64.AppImage.zsync
+            composeApp/build/compose/binaries/main/Komi-Store-x86_64.AppImage
+            composeApp/build/compose/binaries/main/Komi-Store-x86_64.AppImage.zsync
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
@@ -411,23 +539,23 @@ jobs:
           set -euo pipefail
 
           VERSION=$(grep 'projectVersionName' gradle/libs.versions.toml | head -1 | sed 's/.*= *"\(.*\)"/\1/')
-          PKG_NAME="github-store"
+          PKG_NAME="komi-store"
           PKG_DIR="pkg-root"
 
           # Find the app directory produced by packageAppImage
           APP_ROOT=""
           for candidate in \
-            composeApp/build/compose/binaries/main/app/GitHub-Store \
-            composeApp/build/compose/binaries/main/app-image/GitHub-Store; do
-            if [ -f "$candidate/bin/GitHub-Store" ]; then
+            composeApp/build/compose/binaries/main/app/Komi-Store \
+            composeApp/build/compose/binaries/main/app-image/Komi-Store; do
+            if [ -f "$candidate/bin/Komi-Store" ]; then
               APP_ROOT="$candidate"
               break
             fi
           done
 
           # Fall back to the AppDir we created earlier if still present
-          if [ -z "$APP_ROOT" ] && [ -f "GitHub-Store.AppDir/bin/GitHub-Store" ]; then
-            APP_ROOT="GitHub-Store.AppDir"
+          if [ -z "$APP_ROOT" ] && [ -f "Komi-Store.AppDir/bin/Komi-Store" ]; then
+            APP_ROOT="Komi-Store.AppDir"
           fi
 
           if [ -z "$APP_ROOT" ]; then
@@ -436,32 +564,37 @@ jobs:
           fi
 
           # Build the package tree
-          mkdir -p "$PKG_DIR/opt/github-store"
-          cp -a "$APP_ROOT"/. "$PKG_DIR/opt/github-store/"
+          mkdir -p "$PKG_DIR/opt/komi-store"
+          cp -a "$APP_ROOT"/. "$PKG_DIR/opt/komi-store/"
+
+          # Install the JVM-direct launcher that bypasses the jpackage native
+          # launcher (crashes in glibc setenv() on glibc >= 2.42, see GH#563).
+          cp packaging/linux/github-store-launcher.sh "$PKG_DIR/opt/komi-store/bin/github-store-launcher.sh"
+          chmod +x "$PKG_DIR/opt/komi-store/bin/github-store-launcher.sh"
 
           # Launcher symlink
           mkdir -p "$PKG_DIR/usr/bin"
-          ln -s "/opt/github-store/bin/GitHub-Store" "$PKG_DIR/usr/bin/github-store"
+          ln -s "/opt/komi-store/bin/github-store-launcher.sh" "$PKG_DIR/usr/bin/komi-store"
 
           # Desktop entry
           mkdir -p "$PKG_DIR/usr/share/applications"
-          cat > "$PKG_DIR/usr/share/applications/github-store.desktop" << 'EOF'
+          cat > "$PKG_DIR/usr/share/applications/komi-store.desktop" << 'EOF'
           [Desktop Entry]
           Type=Application
-          Name=GitHub Store
-          Exec=/opt/github-store/bin/GitHub-Store
-          Icon=github-store
+          Name=Komi Store
+          Exec=komi-store
+          Icon=komi-store
           Categories=Development;
           Comment=Cross-platform app store for GitHub releases
-          StartupWMClass=github-store
+          StartupWMClass=komi-store
           EOF
-          sed -i 's/^          //' "$PKG_DIR/usr/share/applications/github-store.desktop"
+          sed -i 's/^          //' "$PKG_DIR/usr/share/applications/komi-store.desktop"
 
           # Icon
-          if [ -f "$PKG_DIR/opt/github-store/lib/GitHub-Store.png" ]; then
+          if [ -f "$PKG_DIR/opt/komi-store/lib/Komi-Store.png" ]; then
             mkdir -p "$PKG_DIR/usr/share/icons/hicolor/256x256/apps"
-            cp "$PKG_DIR/opt/github-store/lib/GitHub-Store.png" \
-               "$PKG_DIR/usr/share/icons/hicolor/256x256/apps/github-store.png"
+            cp "$PKG_DIR/opt/komi-store/lib/Komi-Store.png" \
+               "$PKG_DIR/usr/share/icons/hicolor/256x256/apps/komi-store.png"
           fi
 
           # .PKGINFO (pacman metadata — must be a flat file at archive root)
@@ -470,12 +603,14 @@ jobs:
           pkgname = ${PKG_NAME}
           pkgver = ${VERSION}-1
           pkgdesc = Cross-platform app store for GitHub releases
-          url = https://github.com/OpenHub-Store/GitHub-Store
+          url = https://github.com/kurikomi-labs/komi-store
           builddate = $(date +%s)
           packager = GitHub Actions
           arch = x86_64
           license = GPL-3.0
           size = ${INSTALLED_SIZE}
+          replaces = github-store
+          conflicts = github-store
           depend = java-runtime>=21
           depend = hicolor-icon-theme
           EOF
@@ -566,6 +701,7 @@ jobs:
           }
 
           windows_count=0
+          windows_portable_count=0
           macos_x64_count=0
           macos_arm64_count=0
           linux_modern_count=0
@@ -580,6 +716,13 @@ jobs:
             [ -n "$f" ] || continue
             stage "$f" "$(basename "$f")" && windows_count=$((windows_count + 1)) || true
           done < <(find artifacts/windows-installers-signed -type f \( -name '*.exe' -o -name '*.msi' \) 2>/dev/null)
+
+          # Windows portable — app-image zip from build-windows (unsigned, not
+          # routed through SignPath). Filename already carries version + arch.
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            stage "$f" "$(basename "$f")" && windows_portable_count=$((windows_portable_count + 1)) || true
+          done < <(find artifacts/windows-portable -type f -name '*.zip' 2>/dev/null)
 
           # macOS — disambiguate x64 vs arm64 (Compose outputs identical filenames per arch)
           while IFS= read -r f; do
@@ -629,7 +772,7 @@ jobs:
           echo "Final staged files:"
           ls -la release-files/
           echo
-          echo "Per-group counts: windows=$windows_count macos-x64=$macos_x64_count macos-arm64=$macos_arm64_count linux-modern=$linux_modern_count linux-debian12=$linux_debian12_count linux-appimage=$linux_appimage_count linux-arch=$linux_arch_count"
+          echo "Per-group counts: windows=$windows_count windows-portable=$windows_portable_count macos-x64=$macos_x64_count macos-arm64=$macos_arm64_count linux-modern=$linux_modern_count linux-debian12=$linux_debian12_count linux-appimage=$linux_appimage_count linux-arch=$linux_arch_count"
 
           # Completeness guard: refuse to ship an incomplete release. Each
           # group must produce >= 1 staged file. Without this guard, a build
@@ -638,6 +781,7 @@ jobs:
           # it only when users complained.
           missing=()
           [ "$windows_count" -eq 0 ] && missing+=("Windows installers (.exe/.msi)")
+          [ "$windows_portable_count" -eq 0 ] && missing+=("Windows portable (.zip)")
           [ "$macos_x64_count" -eq 0 ] && missing+=("macOS x64 (.dmg/.pkg)")
           [ "$macos_arm64_count" -eq 0 ] && missing+=("macOS arm64 (.dmg/.pkg)")
           [ "$linux_modern_count" -eq 0 ] && missing+=("Linux modern (.deb/.rpm)")

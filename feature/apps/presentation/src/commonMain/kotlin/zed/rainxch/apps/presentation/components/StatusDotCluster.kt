@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -16,7 +15,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
+import zed.rainxch.core.presentation.locals.LocalPersonality
 import zed.rainxch.apps.presentation.model.AppItem
+import zed.rainxch.apps.presentation.model.CompactStatusFlags
 import zed.rainxch.githubstore.core.presentation.res.Res
 import zed.rainxch.githubstore.core.presentation.res.apps_compact_status_filter_active
 import zed.rainxch.githubstore.core.presentation.res.apps_compact_status_pending_install
@@ -26,27 +27,6 @@ import zed.rainxch.githubstore.core.presentation.res.apps_compact_status_updates
 import zed.rainxch.githubstore.core.presentation.res.apps_compact_status_variant_pinned
 import zed.rainxch.githubstore.core.presentation.res.apps_compact_status_variant_stale
 
-/**
- * Per-app state flags that the compact row encodes visually. Each flag uses
- * BOTH a unique [DotShape] AND a tinted color so that the cluster passes
- * WCAG 1.4.1 (no information by color alone). Screen readers see the
- * cluster's merged contentDescription via the parent row's semantics.
- */
-data class CompactStatusFlags(
-    val filterActive: Boolean = false,
-    val variantPinned: Boolean = false,
-    val variantStale: Boolean = false,
-    val preReleaseOn: Boolean = false,
-    val pendingInstall: Boolean = false,
-    val readyToInstall: Boolean = false,
-    val updatesIgnored: Boolean = false,
-)
-
-/**
- * Computes the visible status flags for an [AppItem]. Memoised on its
- * inputs so that the row's recomposition doesn't re-allocate the data
- * class on every download-progress tick.
- */
 @Composable
 fun rememberCompactStatusFlags(appItem: AppItem): CompactStatusFlags {
     val app = appItem.installedApp
@@ -72,27 +52,21 @@ fun rememberCompactStatusFlags(appItem: AppItem): CompactStatusFlags {
     }
 }
 
-/**
- * Renders the active flags as a compact row of 8dp shapes. Each flag has a
- * dedicated shape (circle / square / triangle / diamond / ring / chevron) so
- * shape-only viewers (deuteranopia, monochrome themes, low contrast) still
- * tell the flags apart.
- */
 @Composable
 fun StatusDotCluster(
     flags: CompactStatusFlags,
     modifier: Modifier = Modifier,
 ) {
-    val cs = MaterialTheme.colorScheme
+    val colors = LocalPersonality.current.colors
 
     val items = buildList {
-        if (flags.readyToInstall) add(StatusItem(DotShape.Ring, cs.primary))
-        if (flags.pendingInstall) add(StatusItem(DotShape.Chevron, cs.tertiary))
-        if (flags.variantStale) add(StatusItem(DotShape.Triangle, cs.error))
-        if (flags.variantPinned) add(StatusItem(DotShape.Diamond, cs.primary))
-        if (flags.filterActive) add(StatusItem(DotShape.Square, cs.primary))
-        if (flags.preReleaseOn) add(StatusItem(DotShape.Circle, cs.tertiary))
-        if (flags.updatesIgnored) add(StatusItem(DotShape.Bar, cs.outline))
+        if (flags.readyToInstall) add(StatusItem(DotShape.Ring, colors.primary))
+        if (flags.pendingInstall) add(StatusItem(DotShape.Chevron, colors.primary))
+        if (flags.variantStale) add(StatusItem(DotShape.Triangle, colors.error))
+        if (flags.variantPinned) add(StatusItem(DotShape.Diamond, colors.primary))
+        if (flags.filterActive) add(StatusItem(DotShape.Square, colors.primary))
+        if (flags.preReleaseOn) add(StatusItem(DotShape.Circle, colors.primary))
+        if (flags.updatesIgnored) add(StatusItem(DotShape.Bar, colors.outline))
     }
 
     if (items.isEmpty()) return
@@ -172,11 +146,6 @@ private fun DrawScope.drawShape(shape: DotShape, color: Color) {
     }
 }
 
-/**
- * Builds the merged accessible name for the row. The name template is
- * read once per row recomposition; the dot cluster itself carries no
- * semantics (decorative).
- */
 @Composable
 fun buildCompactRowSemantics(
     appName: String,

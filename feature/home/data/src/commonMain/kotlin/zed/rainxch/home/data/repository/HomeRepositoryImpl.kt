@@ -27,28 +27,31 @@ import zed.rainxch.core.data.cache.CacheManager
 import zed.rainxch.core.data.cache.CacheManager.CacheTtl.HOME_REPOS
 import zed.rainxch.core.data.dto.GithubRepoNetworkModel
 import zed.rainxch.core.data.dto.GithubRepoSearchResponse
+import zed.rainxch.core.data.dto.RepoByIdNetwork
+import zed.rainxch.core.domain.model.account.github.GithubUser
 import zed.rainxch.core.data.mappers.toSummary
 import zed.rainxch.core.data.network.GitHubClientProvider
 import zed.rainxch.core.data.network.executeRequest
-import zed.rainxch.core.domain.logging.GitHubStoreLogger
-import zed.rainxch.core.domain.model.DiscoveryPlatform
-import zed.rainxch.core.domain.model.GithubRepoSummary
-import zed.rainxch.core.domain.model.PaginatedDiscoveryRepositories
-import zed.rainxch.core.domain.model.Platform
-import zed.rainxch.core.domain.model.RateLimitException
+import zed.rainxch.core.domain.logging.KomiStoreLogger
+import zed.rainxch.core.domain.model.repository.DiscoveryPlatform
+import zed.rainxch.core.domain.model.account.github.GithubRepoSummary
+import zed.rainxch.core.domain.model.repository.PaginatedDiscoveryRepositories
+import zed.rainxch.core.domain.model.system.Platform
+import zed.rainxch.core.domain.model.error.RateLimitException
 import zed.rainxch.home.data.data_source.CachedRepositoriesDataSource
 import zed.rainxch.home.data.dto.CachedRepoResponse
 import zed.rainxch.home.data.mappers.toGithubRepoSummary
 import zed.rainxch.home.domain.repository.HomeRepository
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.ExperimentalTime
 
 class HomeRepositoryImpl(
     private val clientProvider: GitHubClientProvider,
     private val devicePlatform: Platform,
     private val cachedDataSource: CachedRepositoriesDataSource,
-    private val logger: GitHubStoreLogger,
+    private val logger: KomiStoreLogger,
     private val cacheManager: CacheManager,
 ) : HomeRepository {
     private val httpClient: HttpClient get() = clientProvider.client
@@ -68,9 +71,6 @@ class HomeRepositoryImpl(
         return "home:$category:$token:page$page"
     }
 
-    // Mirror cache only ships per-platform snapshots and a merged "all" file.
-    // For 2-3 platform selections we pull the merged set and filter by
-    // intersection on the client side rather than fetching N snapshots.
     private suspend fun loadCachedReposForSet(
         platforms: Set<DiscoveryPlatform>,
         fetchSingle: suspend (DiscoveryPlatform) -> CachedRepoResponse?,
@@ -428,7 +428,7 @@ class HomeRepositoryImpl(
                             candidates.map { repo ->
                                 async {
                                     semaphore.withPermit {
-                                        withTimeoutOrNull(5000) {
+                                        withTimeoutOrNull(5000.milliseconds) {
                                             checkRepoHasInstallers(repo)
                                         }
                                     }
@@ -545,8 +545,7 @@ class HomeRepositoryImpl(
         return when {
             topics.isEmpty() -> baseQuery
             topics.size == 1 -> "$baseQuery topic:${topics.first()}"
-            // Classic REST search doesn't support parenthesized qualifier grouping.
-            // Repeat the full base query per topic joined with OR.
+
             else -> topics.joinToString(separator = " OR ") { "($baseQuery topic:$it)" }
         }
     }
@@ -557,14 +556,14 @@ class HomeRepositoryImpl(
             DiscoveryPlatform.Android -> "android"
             DiscoveryPlatform.Windows -> "desktop"
             DiscoveryPlatform.Macos -> "macos"
+            DiscoveryPlatform.Ios -> "ios"
             DiscoveryPlatform.Linux -> "linux"
         }
 
-    /** Treat `All` and a fully-covering set as "no filter" (empty set). */
     private fun Set<DiscoveryPlatform>.normalize(): Set<DiscoveryPlatform> {
         if (contains(DiscoveryPlatform.All)) return emptySet()
         val real = filter { it != DiscoveryPlatform.All }.toSet()
-        return if (real.size == DiscoveryPlatform.selectablePlatforms.size) emptySet() else real
+        return if (real.size == DiscoveryPlatform.entries.size) emptySet() else real
     }
 
     private fun calculatePlatformScore(repo: GithubRepoNetworkModel): Int {
@@ -652,6 +651,8 @@ class HomeRepositoryImpl(
             } else {
                 null
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -668,5 +669,48 @@ class HomeRepositoryImpl(
     @Serializable
     private data class AssetNetworkModel(
         val name: String,
+    )
+
+    override suspend fun getRepositoryById(id: Long): GithubRepoSummary? {
+        val cacheKey = "home:repo_id:$id"
+        cacheManager.get<GithubRepoSummary>(cacheKey)?.let { return it }
+        return try {
+            val result = httpClient
+                .executeRequest<RepoByIdNetwork> {
+                    get("/repositories/$id") {
+                        header("Accept", "application/vnd.github+json")
+                    }
+                }.getOrThrow()
+                .toSummary()
+            cacheManager.put(cacheKey, result, HOME_REPOS)
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            cacheManager.getStale<GithubRepoSummary>(cacheKey)?.let { return it }
+            logger.warn("getRepositoryById($id) failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun RepoByIdNetwork.toSummary(): GithubRepoSummary = GithubRepoSummary(
+        id = id,
+        name = name,
+        fullName = fullName,
+        owner = GithubUser(
+            id = owner.id,
+            login = owner.login,
+            avatarUrl = owner.avatarUrl,
+            htmlUrl = owner.htmlUrl,
+        ),
+        description = description,
+        defaultBranch = defaultBranch,
+        htmlUrl = htmlUrl,
+        stargazersCount = stars,
+        forksCount = forks,
+        language = language,
+        topics = topics.orEmpty(),
+        releasesUrl = "https://api.github.com/repos/$fullName/releases{/id}",
+        updatedAt = updatedAt,
     )
 }

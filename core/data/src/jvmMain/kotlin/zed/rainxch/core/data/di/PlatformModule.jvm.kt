@@ -36,16 +36,17 @@ import zed.rainxch.core.domain.network.DigestVerifier
 import zed.rainxch.core.domain.network.Downloader
 import zed.rainxch.core.domain.system.ApkInspector
 import zed.rainxch.core.domain.system.PackageMonitor
-import zed.rainxch.core.domain.utils.AppLauncher
-import zed.rainxch.core.domain.utils.BrowserHelper
-import zed.rainxch.core.domain.utils.ClipboardHelper
-import zed.rainxch.core.domain.utils.ShareManager
+import zed.rainxch.core.domain.helpers.AppLauncher
+import zed.rainxch.core.domain.helpers.BrowserHelper
+import zed.rainxch.core.domain.helpers.ClipboardHelper
+import zed.rainxch.core.domain.helpers.ShareManager
 
 actual val corePlatformModule = module {
-    // Core
+
     single<Downloader> {
         DesktopDownloader(
             files = get(),
+            tokenStore = get(),
         )
     }
 
@@ -82,8 +83,6 @@ actual val corePlatformModule = module {
         DesktopLocalizationManager()
     }
 
-    // Locals
-
     single<AppDatabase> {
         initDatabase()
     }
@@ -96,8 +95,26 @@ actual val corePlatformModule = module {
         createAnnouncementsDataStore()
     }
 
+    single<eu.anifantakis.lib.ksafe.KSafe>(qualifier = org.koin.core.qualifier.named("tokens")) {
+        eu.anifantakis.lib.ksafe.KSafe(
+            fileName = "ghs_tokens",
+            baseDir = zed.rainxch.core.data.local.DesktopAppDataPaths.ksafeBaseDir(),
+        )
+    }
 
-    // Utils
+    single<eu.anifantakis.lib.ksafe.KSafe>(qualifier = org.koin.core.qualifier.named("prefs")) {
+        eu.anifantakis.lib.ksafe.KSafe(
+            fileName = "ghs_prefs",
+            baseDir = zed.rainxch.core.data.local.DesktopAppDataPaths.ksafeBaseDir(),
+        )
+    }
+
+    single<eu.anifantakis.lib.ksafe.KSafe>(qualifier = org.koin.core.qualifier.named("announcements_cache")) {
+        eu.anifantakis.lib.ksafe.KSafe(
+            fileName = "ghs_announcements",
+            baseDir = zed.rainxch.core.data.local.DesktopAppDataPaths.ksafeBaseDir(),
+        )
+    }
 
     single<BrowserHelper> {
         DesktopBrowserHelper()

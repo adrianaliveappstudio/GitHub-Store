@@ -1,21 +1,25 @@
 package zed.rainxch.core.data.network
 
-import zed.rainxch.core.domain.model.RateLimitException
-import zed.rainxch.core.domain.model.RateLimitInfo
+import zed.rainxch.core.domain.model.error.RateLimitException
+import zed.rainxch.core.domain.model.error.RateLimitInfo
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 
-/**
- * Centralized policy for backend → direct-GitHub fallback. **Side
- * effect:** rethrows `CancellationException` so structured concurrency
- * is preserved, and converts a backend rate-limit into a domain
- * [RateLimitException] so callers can surface retry-after to the user.
- */
 fun shouldFallbackToGithubOrRethrow(cause: Throwable): Boolean =
     when (cause) {
         is CancellationException -> throw cause
         is RateLimitedException -> throw cause.toDomainRateLimitException()
         is BackendException -> cause.statusCode in 500..599
+        else -> true
+    }
+
+fun shouldFallbackToGithubOrRethrow(cause: Throwable, isSignedIn: Boolean): Boolean =
+    when (cause) {
+        is CancellationException -> throw cause
+        is RateLimitedException -> throw cause.toDomainRateLimitException()
+        is BackendException ->
+            cause.statusCode in 500..599 ||
+                (isSignedIn && cause.statusCode in setOf(401, 403, 404))
         else -> true
     }
 

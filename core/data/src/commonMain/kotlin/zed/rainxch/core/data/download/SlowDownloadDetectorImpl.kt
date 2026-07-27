@@ -1,25 +1,23 @@
 package zed.rainxch.core.data.download
 
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
+import eu.anifantakis.lib.ksafe.KSafe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Clock
-import zed.rainxch.core.data.mirror.MirrorPersistence
 import zed.rainxch.core.data.network.ProxyManager
-import zed.rainxch.core.domain.model.DownloadProgress
-import zed.rainxch.core.domain.model.TrafficKind
+import zed.rainxch.core.domain.model.installation.DownloadProgress
+import zed.rainxch.core.domain.model.mirror.TrafficKind
 import zed.rainxch.core.domain.network.SlowDownloadDetector
+import zed.rainxch.core.data.secure.safeGet
 
 class SlowDownloadDetectorImpl(
-    private val preferences: DataStore<Preferences>,
+    private val ksafe: KSafe,
     private val appScope: CoroutineScope,
 ) : SlowDownloadDetector {
     private val windowMs = 10L * 60 * 1000
@@ -31,33 +29,37 @@ class SlowDownloadDetectorImpl(
     private val samples: ArrayDeque<Pair<Long, Long>> = ArrayDeque()
     private val recentSlowEvents: ArrayDeque<Long> = ArrayDeque()
 
-    private val _suggestMirror =
-        MutableSharedFlow<Unit>(
-            replay = 0,
-            extraBufferCapacity = 1,
-            onBufferOverflow = BufferOverflow.DROP_OLDEST,
-        )
+    private val _suggestMirror = MutableSharedFlow<Unit>(
+        replay = 0,
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
 
     override val suggestMirror: Flow<Unit> = _suggestMirror.asSharedFlow()
 
-    override fun onProgress(progress: DownloadProgress) {
-        appScope.launch {
-            mutex.withLock {
-                val now = Clock.System.now().toEpochMilliseconds()
-                samples.addLast(now to progress.bytesDownloaded)
-                while (samples.isNotEmpty() && samples.first().first < now - sustainedMs) {
-                    samples.removeFirst()
-                }
-                if (samples.size >= 2) {
-                    val first = samples.first()
-                    val last = samples.last()
-                    val elapsedSec = (last.first - first.first).coerceAtLeast(1L) / 1000.0
-                    val deltaBytes = (last.second - first.second).coerceAtLeast(0L)
-                    val bytesPerSec = (deltaBytes / elapsedSec).toLong()
-                    val windowFull = (last.first - first.first) >= sustainedMs - 500
-                    if (windowFull && bytesPerSec < thresholdBytesPerSec) {
-                        recordSlowEvent(now)
-                    }
+    override suspend fun reset() {
+        mutex.withLock {
+            samples.clear()
+            recentSlowEvents.clear()
+        }
+    }
+
+    override suspend fun onProgress(progress: DownloadProgress) {
+        mutex.withLock {
+            val now = Clock.System.now().toEpochMilliseconds()
+            samples.addLast(now to progress.bytesDownloaded)
+            while (samples.isNotEmpty() && samples.first().first < now - sustainedMs) {
+                samples.removeFirst()
+            }
+            if (samples.size >= 2) {
+                val first = samples.first()
+                val last = samples.last()
+                val elapsedSec = (last.first - first.first).coerceAtLeast(1L) / 1000.0
+                val deltaBytes = (last.second - first.second).coerceAtLeast(0L)
+                val bytesPerSec = (deltaBytes / elapsedSec).toLong()
+                val windowFull = (last.first - first.first) >= sustainedMs - 500
+                if (windowFull && bytesPerSec < thresholdBytesPerSec) {
+                    recordSlowEvent(now)
                 }
             }
         }
@@ -70,19 +72,24 @@ class SlowDownloadDetectorImpl(
         }
         if (recentSlowEvents.size < triggerCount) return
 
-        // A mirror that already handles release-asset traffic means the user
-        // is on a slow path despite mirroring — don't double-nag them with the
-        // pick-a-mirror suggestion. A raw-file-only mirror (e.g. jsDelivr) is
-        // bypassed for release downloads, so they're effectively Direct and
-        // still benefit from a release-capable mirror suggestion.
         val active = ProxyManager.currentMirror()
         if (active != null && TrafficKind.RELEASE_ASSET in active.trafficKinds) return
-        val prefs = preferences.data.first()
-        if (prefs[MirrorPersistence.AUTO_SUGGEST_DISMISSED_KEY] == true) return
-        val snoozeUntil = prefs[MirrorPersistence.AUTO_SUGGEST_SNOOZE_UNTIL_KEY] ?: 0L
+
+        val migrationDone = runCatching { ksafe.safeGet(MIRROR_MIGRATION_MARKER, false) }.getOrDefault(false)
+        if (!migrationDone) return
+
+        val dismissed = runCatching { ksafe.safeGet(K_SUGGEST_DISMISSED, false) }.getOrDefault(false)
+        if (dismissed) return
+        val snoozeUntil = runCatching { ksafe.safeGet(K_SUGGEST_SNOOZE, 0L) }.getOrDefault(0L)
         if (snoozeUntil > timestampMs) return
 
         recentSlowEvents.clear()
         _suggestMirror.tryEmit(Unit)
+    }
+
+    private companion object {
+        const val K_SUGGEST_DISMISSED = "mirror_auto_suggest_dismissed"
+        const val K_SUGGEST_SNOOZE = "mirror_auto_suggest_snooze_until"
+        const val MIRROR_MIGRATION_MARKER = "__migrated_mirror_v1__"
     }
 }

@@ -21,7 +21,7 @@
         Whitelisted use: aggressive-OEM ROMs (Oppo / OnePlus / Realme /
         Xiaomi / vivo / Honor) routinely kill background WorkManager
         tasks even when the user has scheduled a periodic update check
-        through GitHub Store's own settings. Surfaced via a one-time
+        through Komi Store's own settings. Surfaced via a one-time
         prompt — never required, never re-nagged after dismissal.
     -->
     <uses-permission
@@ -105,6 +105,17 @@
             </intent-filter>
 
             <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:host="auth"
+                    android:scheme="githubstore" />
+            </intent-filter>
+
+            <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
@@ -133,6 +144,10 @@
                 <data android:pathPrefix="/app/" />
 
             </intent-filter>
+
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <provider
